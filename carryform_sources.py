@@ -73,6 +73,8 @@ def chat(request):
     choice = request["tool_choice"]
     allowed = ("required", *({"type": "function", "function": {"name": fn["name"]}} for fn, _ in fns))
     check(choice in allowed, "expected required or named function tool_choice")
+    if choice != "required":
+        fns = [pair for pair in fns if pair[0]["name"] == choice["function"]["name"]]
     return system, turns, fns
 
 
@@ -90,6 +92,8 @@ def bedrock(request):
     fns = [(entry["toolSpec"], entry["toolSpec"]["inputSchema"]["json"]) for entry in raw_tools]
     allowed = ({"any": {}}, *({"tool": {"name": fn["name"]}} for fn, _ in fns))
     check(config["toolChoice"] in allowed, "expected a forced Converse tool")
+    if "tool" in config["toolChoice"]:
+        fns = [pair for pair in fns if pair[0]["name"] == config["toolChoice"]["tool"]["name"]]
     return system, turns, fns
 
 
@@ -127,7 +131,7 @@ def vertex(request):
     allowed_names = choice.get("allowedFunctionNames", names)
     check(choice["mode"] == "ANY" and isinstance(allowed_names, list) and set(allowed_names) <= set(names)
           and len(allowed_names) >= 1, "expected forced Gemini function")
-    return system, turns, fns
+    return system, turns, [pair for pair in fns if pair[0]["name"] in allowed_names]
 
 
 def read_request_turns(provider, request):

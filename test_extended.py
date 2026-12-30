@@ -1,4 +1,9 @@
 """Tests for hardware profiles, richer schemas, multi-tool, multi-turn, import, review, reports, proxy, and bundles."""
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from http.client import HTTPConnection
+import subprocess
+
 from contextlib import redirect_stderr, redirect_stdout
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -54,7 +59,9 @@ class ExtendedFeatures(unittest.TestCase):
         self.assertLess(q8["estimated_mib"], f16["estimated_mib"])
 
         self.assertTrue(cpu.runtime_compatible("0.3.19"))
-        self.assertTrue(cpu.runtime_compatible("0.3.38"))
+        self.assertFalse(cpu.runtime_compatible("0.3.38"))
+        self.assertFalse(cpu.runtime_compatible("0.3.29"))
+        self.assertIn(f'llama-cpp-python=={cpu.RUNTIME}', Path(__file__).with_name("pyproject.toml").read_text())
         self.assertFalse(cpu.runtime_compatible("0.3.18"))
         self.assertFalse(cpu.runtime_compatible("0.4.0"))
 
@@ -284,6 +291,74 @@ class ExtendedFeatures(unittest.TestCase):
             self.assertIn("req-01", md_body)
             self.assertNotIn("Allow verified admin", html_body)  # redacted by default
 
+    def test_review_authority_json_and_capacity(self):
+        src = self.tmp / "src"
+        self.cli("init", src)
+        row = json.loads((src / "cases.jsonl").read_text().splitlines()[0])
+        row.pop("approved")
+        logs = self.tmp / "logs.jsonl"
+        logs.write_text(json.dumps(row) + "\n")
+        wf = self.tmp / "wf"
+        ingest.import_logs(logs, wf, owner="test")
+        self.assertNotIn("embed", tool.authorize(wf, "replay")["uses"])
+        with self.assertRaisesRegex(ValueError, "authority"):
+            ingest.review_cases(wf, input_fn=lambda _: "x", output_stream=StringIO())
+        for name, content in (("examples.jsonl", "{}"), ("local.json", '{"recipe":{"examples":[{}]}}')):
+            (wf / name).write_text(content)
+            with self.assertRaisesRegex(ValueError, "authority"):
+                ingest.export_bundle(wf, self.tmp / "bundle.tar.gz")
+            (wf / name).unlink()
+
+        wf = self.tmp / "permitted"
+        self.assertEqual(self.cli("import", logs, wf, "--owner", "test", "--allow-embed")[0], 0)
+        with patch("sys.stdin", StringIO("a\n")):
+            code, out, err = self.cli("review", wf, "--save-examples")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["approved"], 1)
+        self.assertIn("Decision", err)
+        self.assertEqual(json.loads((wf / "cases.jsonl").read_text())["id"], row["id"])
+        self.assertEqual(json.loads((wf / "approved.jsonl").read_text())["fields"],
+                         json.loads((wf / "examples.jsonl").read_text())["approved"])
+        full = (wf / "examples.jsonl").read_text() * 8
+        (wf / "examples.jsonl").write_text(full)
+        pending = (self.tmp / "wf" / "pending.jsonl").read_text()
+        (wf / "pending.jsonl").write_text(json.dumps(dict(json.loads(pending), id="extra")))
+        msg = StringIO()
+        result = ingest.review_cases(wf, input_fn=lambda _: "x", output_stream=msg)
+        self.assertEqual(result["remaining"], 1)
+        self.assertIn("pending", msg.getvalue())
+        self.assertEqual((wf / "examples.jsonl").read_text(), full)
+        self.assertEqual(json.loads((wf / "pending.jsonl").read_text())["id"], "extra")
+
+    def test_forced_subset(self):
+        from test_migration import examples
+
+        for provider, raw, _ in examples():
+            req = deepcopy(raw)
+            if provider in ("openai", "azure"):
+                req["tool_choice"] = {"type": "function", "function": {"name": "review"}}
+                req["tools"].append(dict(type="function", function=dict(req["tools"][0]["function"], name="other")))
+            elif provider == "bedrock":
+                fns = req["toolConfig"]["tools"]
+                fns.append({"toolSpec": dict(fns[0]["toolSpec"], name="other")})
+            else:
+                fns = req["tools"][0]["functionDeclarations"]
+                fns.append(dict(fns[0], name="other"))
+            self.assertEqual(sources.read_request(provider, req)[0]["tool"]["name"], "review")
+        wf = self.tmp / "wf"
+        self.cli("init", wf)
+        req = json.loads((wf / "request.json").read_text())
+        req["tools"].append(dict(req["tools"][0], name="other"))
+        self.assertEqual(sources.read_request("anthropic", req)[0]["tool"]["name"], req["tool_choice"]["name"])
+
+    def test_ignore_local_inputs(self):
+        root = Path(__file__).resolve().parent
+        if not (root / ".git").exists():
+            self.skipTest("requires a git checkout")
+        paths = ["claude-logs.jsonl", ".env.local", "sandbox/test.env"]
+        result = subprocess.run(["git", "check-ignore", *paths], cwd=root, capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.splitlines(), paths)
+
     def test_shadow_proxy_scrubs_secrets_on_loopback(self):
         class Upstream(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -324,6 +399,37 @@ class ExtendedFeatures(unittest.TestCase):
         self.assertNotIn("sk-ant-headersecret", logged)
         self.assertNotIn("sk-ant-leakedtoken", logged)
         self.assertIn("[REDACTED_SECRET]", logged)
+        self.assertNotIn("embed", tool.authorize(cap_dir, "map")["uses"])
+
+        def post(target, body=b"", lengths=None):
+            conn = HTTPConnection(*proxy.server_address, timeout=10)
+            try:
+                conn.putrequest("POST", target)
+                for value in lengths or [str(len(body))]:
+                    conn.putheader("Content-Length", value)
+                conn.endheaders(body)
+                with conn.getresponse() as response:
+                    response.read()
+                    return response.status
+            finally:
+                conn.close()
+
+        for target in ("//example.invalid/test", "http://example.invalid/test", "relative", "/\\bad"):
+            self.assertEqual(post(target), 400)
+        for lengths in (["bad"], ["-1"], ["+3"], ["1", "2"]):
+            self.assertEqual(post("/", lengths=lengths), 400)
+        self.assertEqual(post("/", lengths=["10485761"]), 413)
+
+        def capture(i):
+            return post("/v1/messages?key=private", json.dumps({"index": i, "data": "a" * 24000}).encode())
+
+        with ThreadPoolExecutor(6) as pool:
+            self.assertEqual(list(pool.map(capture, range(24))), [200] * 24)
+        lines = (cap_dir / "captured.jsonl").read_text().splitlines()
+        data = [json.loads(line) for line in lines[1:]]
+        self.assertTrue(all(row["path"] == "/v1/messages" for row in data))
+        self.assertEqual(len({row["id"] for row in data}), 24)
+        self.assertEqual(sorted(row["request"]["index"] for row in data), list(range(24)))
 
 
 if __name__ == "__main__":

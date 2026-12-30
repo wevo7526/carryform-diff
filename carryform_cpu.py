@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import re
 import shutil
 import subprocess
 import sys
@@ -20,8 +19,6 @@ MIB = 1 << 20
 REVISION = "62f8c199538474c3e33ed5d7e0580abd66686a27"
 REPO = "allenai/OLMo-2-0425-1B-Instruct-GGUF"
 RUNTIME = "0.3.19"
-RUNTIME_MIN = (0, 3, 19)
-RUNTIME_MAX = (0, 4, 0)
 OUTPUT_TOKENS = 128
 DEVICES = ("auto", "cpu", "metal", "cuda")
 KV_TYPES = ("q8", "f16", "q4")
@@ -146,16 +143,13 @@ TARGETS = {
 }
 
 
-def parse_version(text):
-    match = re.match(r"^(\d+)\.(\d+)\.(\d+)", str(text or ""))
-    if not match:
-        return None
-    return tuple(int(part) for part in match.groups())
-
-
 def runtime_compatible(version_str):
-    parsed = parse_version(version_str)
-    return parsed is not None and RUNTIME_MIN <= parsed < RUNTIME_MAX
+    return version_str == RUNTIME
+
+
+def validate_output_limit(limit):
+    if not (isinstance(limit, int) and 16 <= limit <= 4096):
+        raise ValueError("max_output_tokens must be between 16 and 4096")
 
 
 def detect_device():
@@ -287,13 +281,14 @@ def plan(key, available, cores, budget=None, context=None, threads=None, *,
         raise ValueError(f"select between 1 and {cores} CPU threads")
     if kv_type not in KV_TYPES:
         raise ValueError(f"unsupported kv_type {kv_type!r}, choose from {', '.join(KV_TYPES)}")
-    if not (isinstance(max_output_tokens, int) and 16 <= max_output_tokens <= 4096):
-        raise ValueError("max_output_tokens must be between 16 and 4096")
+    validate_output_limit(max_output_tokens)
     usable = max(0, available - 1024)
     if budget is not None:
         usable = min(usable, budget)
     target = TARGETS[key]
     chosen_device, chosen_layers, accelerator = resolve_device(device, target, gpu_layers)
+    if device in ("cuda", "metal") and not chosen_layers:
+        raise ValueError(f"requested device {device} requires GPU offload")
     weights = (target.size + MIB - 1) // MIB
     # With mmap + quantized KV + flash attention, working-set overhead is leaner on q8/q4.
     allowance = target.overhead if kv_type == "f16" else max(448, int(target.overhead * 0.85))
@@ -418,7 +413,7 @@ class Engine:
             raise ValueError("local llama-cpp-python runtime unavailable, check the install") from exc
         if not runtime_compatible(llama_cpp.__version__):
             raise ValueError(
-                f"llama-cpp-python {llama_cpp.__version__} is outside supported range >=0.3.19,<0.4 "
+                f"llama-cpp-python {llama_cpp.__version__} does not match the pinned runtime "
                 f"(tested Windows AVX2 default is {RUNTIME})"
             )
         self.runtime_version = llama_cpp.__version__
@@ -662,6 +657,7 @@ class OpenAICompatEngine:
         self.model_name = model_name.strip()
         self.context = settings.get("context", 2048)
         self.max_output_tokens = settings.get("max_output_tokens", OUTPUT_TOKENS)
+        validate_output_limit(self.max_output_tokens)
         self.runtime_version = "openai-compat"
         self.device = "local-server"
         self.gpu_layers = 0
@@ -680,7 +676,16 @@ class OpenAICompatEngine:
                 messages.append({"role": role, "content": content})
         else:
             messages.append({"role": "user", "content": text})
+        self.prompt_budget(messages, reserve)
         return messages
+
+    def prompt_budget(self, messages, reserve=None):
+        # No tokenizer API is guaranteed. Budget one token per UTF-8 byte plus chat framing.
+        count = sum(len(m["content"].encode("utf-8")) + 16 for m in messages) + 16
+        limit = self.max_output_tokens if reserve is None else reserve
+        if count + limit > self.context:
+            raise ValueError(f"input exceeds the fitted context with {limit} tokens reserved")
+        return count
 
     def _post(self, payload):
         from urllib.error import HTTPError, URLError

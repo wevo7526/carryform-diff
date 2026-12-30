@@ -10,11 +10,9 @@ dist/
 *.pem
 *.pub.hex
 private/
-cases.jsonl
-examples.jsonl
-pending.jsonl
-approved.jsonl
-captured.jsonl
+*.jsonl
+*.env
+.env*
 request.json
 authority.json
 local.json

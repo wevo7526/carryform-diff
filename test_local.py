@@ -44,6 +44,25 @@ class LocalWorkflow(unittest.TestCase):
         code, _, err = self.cli("fit", self.root, self.key, self.model, "--examples", "--cite", "recovery")
         self.assertEqual(code, 0, err)
 
+    def test_gpu_requirement_is_preserved(self):
+        with patch.object(cpu, "detect_device", return_value=dict(device="cuda", vram_mib=4096, accelerator="test")):
+            self.assertEqual(self.cli("fit", self.root, self.key, self.model, "--device", "cuda")[0], 0)
+            import carryform_local as local
+            import carryform_tool as tool
+            local.reopen(self.root, tool.authorize(self.root, "replay"))
+            self.assertEqual(cpu.Engine.call_args.args[1]["device_requested"], "cuda")
+            with self.assertRaisesRegex(ValueError, "offload"):
+                cpu.plan(self.key, 4096, 2, device="cuda", gpu_layers=0)
+
+    def test_compat_budgets(self):
+        args = ("fit", self.root, self.key, "--backend", "openai-compat", "--endpoint",
+                "http://127.0.0.1:8000", "--model-name", "test")
+        for limit in (15, 4097):
+            self.assertIn("16 and 4096", self.cli(*args, "--max-output-tokens", limit)[2])
+        self.assertIn("exceeds", self.cli(*args, "--context", 512, "--max-output-tokens", 500)[2])
+        self.assertFalse((self.root / "local.json").exists())
+        self.assertEqual(self.cli(*args, "--context", 4096)[0], 0)
+
     def test_catalog_without_weights(self):
         code, out, err = self.cli("plan", "--context", 1024, "--budget-mib", 2000)
         self.assertEqual(code, 0, err)

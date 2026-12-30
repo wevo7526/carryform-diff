@@ -17,18 +17,18 @@ Run `carryform-diff init private/mine --blank` and edit `private/mine/authority.
 {"owner":"YOUR_AUTHORIZED_OWNER","uses":["map","fit","run","replay"],"retain_until":"YYYY-MM-DD"}
 ```
 
-Add `"embed"` only if you are authorized to store approved few-shot examples inside `local.json`. Expired or altered authority blocks every downstream command.
+Pass `--allow-embed` to `import` or `proxy` only if you are authorized to store approved few-shot examples inside `local.json`. Expired or altered authority blocks every downstream command.
 
 ## 2. Import and review saved API calls
 
 ```sh
-carryform-diff import saved-logs.jsonl private/mine --owner ops-team --retain-days 30
+carryform-diff import saved-logs.jsonl private/mine --owner ops-team --retain-days 30 --allow-embed
 carryform-diff review private/mine
 ```
 
 `import` accepts Anthropic Messages, OpenAI/Azure Chat Completions, Bedrock Converse, Vertex AI Gemini, LiteLLM/Helicone/Langfuse exports, or directories containing `*request*.json` and `*response*.json` pairs. API keys and bearer tokens are scrubbed before writing.
 
-`review` steps through each unreviewed call so you can approve (`a`), edit the JSON (`e`), save an approved few-shot demonstration (`x`), or skip (`s`).
+`review` steps through each unreviewed call so you can approve (`a`), edit the JSON (`e`), save an approved few-shot demonstration (`x`), or skip (`s`). Keep demonstration inputs separate from replay cases. `--save-examples` also copies approvals and edits into the example file. Split those copies out before fitting, since replay rejects overlapping inputs. Omit `--allow-embed` and `--examples` if you do not have permission or demonstrations.
 
 ## 3. Plan, fetch, and fit
 
@@ -45,7 +45,7 @@ Key `fit` flags:
 - `--kv-type q8|f16|q4` (quantized KV cache + Flash Attention; default `q8`).
 - `--max-output-tokens N` (default `128`, recorded in `local.json`).
 - `--example-format auto|system|chat` (`auto` uses chat-turn few-shot examples for Granite/Llama/ChatML/Gemma/Mistral and inline system examples for OLMo 2).
-- `--backend openai-compat --endpoint http://127.0.0.1:11434 --model-name <name>` to test an already-running local server strictly on loopback (emits an unpinned-weights warning).
+- `--backend openai-compat --endpoint http://127.0.0.1:11434 --model-name <name>` to test an already-running local server strictly on loopback (emits an unpinned-weights warning). Without a server tokenizer, fit and inference conservatively budget UTF-8 bytes plus chat framing. The actual server template and token count may differ.
 
 ## 4. Replay, inspect HTML reports, and compare trials
 

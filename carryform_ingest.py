@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 import sys
 import tarfile
+import threading
+from uuid import uuid4
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
@@ -115,7 +117,7 @@ def _normalize_export_record(raw, index):
     return provider, {"id": uid, "group": group, "request": req, "response": resp, "approved": approved}
 
 
-def import_logs(source_path, dest_dir, *, owner, retain_days=30, provider_override=None):
+def import_logs(source_path, dest_dir, *, owner, retain_days=30, provider_override=None, allow_embed=False):
     """Auto-detect and ingest saved API logs or request/response directory dumps into a workflow directory."""
     tool.check(isinstance(owner, str) and bool(owner.strip()), "provide --owner")
     tool.check(isinstance(retain_days, int) and 1 <= retain_days <= 3650, "retain_days must be between 1 and 3650")
@@ -195,7 +197,7 @@ def import_logs(source_path, dest_dir, *, owner, retain_days=30, provider_overri
     dest_dir.mkdir(parents=True, exist_ok=False)
     authority = {
         "owner": owner.strip(),
-        "uses": ["map", "fit", "embed", "run", "replay"],
+        "uses": ["map", "fit", "run", "replay"] + (["embed"] if allow_embed else []),
         "retain_until": str(tool.today() + timedelta(days=retain_days)),
     }
     (dest_dir / "authority.json").write_text(json.dumps(authority, indent=2) + "\n", encoding="utf-8")
@@ -222,6 +224,12 @@ def import_logs(source_path, dest_dir, *, owner, retain_days=30, provider_overri
 def review_cases(root, *, input_fn=input, output_stream=None, save_examples=False, provider="anthropic"):
     """Interactive zero-dependency terminal reviewer that approves, edits, or skips pending cases."""
     out = output_stream or sys.stdout
+
+    def ask(prompt):
+        out.write(prompt)
+        out.flush()
+        return input_fn("").strip()
+
     root = Path(root)
     tool.authorize(root, "replay")
     pending_path = root / "pending.jsonl"
@@ -242,6 +250,11 @@ def review_cases(root, *, input_fn=input, output_stream=None, save_examples=Fals
     existing_ids = {row["id"] for row in existing_cases}
 
     approved_new = []
+    if save_examples:
+        tool.authorize(root, "embed")
+    prev_ex = []
+    if examples_path.is_file():
+        prev_ex = [tool.parse(line) for line in examples_path.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
     examples_new = []
     remaining = []
     skipped = 0
@@ -253,7 +266,7 @@ def review_cases(root, *, input_fn=input, output_stream=None, save_examples=Fals
         out.write(f"Input:\n{row['input']}\n")
         out.write(f"Hosted call: {json.dumps(row['observed'], indent=2)}\n")
         while True:
-            choice = input_fn("Decision [a=approve, e=edit JSON, x=save as example, s=skip, q=quit]: ").strip().lower()
+            choice = ask("Decision [a=approve, e=edit JSON, x=save as example, s=skip, q=quit]: ").strip().lower()
             if choice == "q":
                 remaining.extend(pending[idx - 1:])
                 break
@@ -261,33 +274,25 @@ def review_cases(root, *, input_fn=input, output_stream=None, save_examples=Fals
                 skipped += 1
                 remaining.append(row)
                 break
-            if choice in ("a", "x"):
-                ans = row["observed"]
+            if choice in ("a", "x", "e"):
                 try:
+                    ans = tool.parse(ask("Enter approved JSON object: ")) if choice == "e" else row["observed"]
                     tool.validate_fields(ans, target, row["input"])
                 except ValueError as exc:
-                    out.write(f"Hosted call violates schema ({exc}); press 'e' to edit.\n")
+                    out.write(f"Invalid JSON or schema error: {exc}\n")
                     continue
                 if choice == "x" or save_examples:
+                    tool.authorize(root, "embed")
+                    if len(prev_ex) + len(examples_new) >= 8:
+                        out.write("Eight examples already saved. Keeping this case pending.\n")
+                        remaining.append(row)
+                        break
                     examples_new.append({"text": row["input"], "approved": ans})
-                else:
+                if choice != "x":
                     approved_new.append({
                         "id": row["id"], "group": row.get("group", row["id"]),
                         "request": row["request"], "response": row["response"], "approved": ans,
                     })
-                break
-            if choice == "e":
-                raw_edit = input_fn("Enter approved JSON object: ").strip()
-                try:
-                    edited = tool.parse(raw_edit)
-                    tool.validate_fields(edited, target, row["input"])
-                except ValueError as exc:
-                    out.write(f"Invalid JSON or schema error: {exc}\n")
-                    continue
-                approved_new.append({
-                    "id": row["id"], "group": row.get("group", row["id"]),
-                    "request": row["request"], "response": row["response"], "approved": edited,
-                })
                 break
             out.write("Choose a, e, x, s, or q.\n")
         if choice == "q":
@@ -301,10 +306,7 @@ def review_cases(root, *, input_fn=input, output_stream=None, save_examples=Fals
             encoding="utf-8",
         )
     if examples_new:
-        prev_ex = []
-        if examples_path.is_file():
-            prev_ex = [tool.parse(line) for line in examples_path.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
-        combined = (prev_ex + examples_new)[:8]
+        combined = prev_ex + examples_new
         examples_path.write_text("".join(json.dumps(r) + "\n" for r in combined), encoding="utf-8")
     if remaining:
         pending_path.write_text("".join(json.dumps(r) + "\n" for r in remaining), encoding="utf-8")
@@ -380,7 +382,13 @@ def export_bundle(root, output_path, *, sign_key=None):
     for name in BUNDLE_FILES:
         path = root / name
         if path.is_file():
+            if name == "examples.jsonl":
+                tool.authorize(root, "embed")
             data = path.read_bytes()
+            if name == "local.json":
+                recipe = tool.parse(data.decode("utf-8-sig")).get("recipe", {})
+                if recipe.get("examples", True):
+                    tool.authorize(root, "embed")
             files_meta[name] = {
                 "sha256": hashlib.sha256(data).hexdigest(),
                 "bytes": len(data),
@@ -447,20 +455,24 @@ def export_bundle(root, output_path, *, sign_key=None):
     }
 
 
-def start_shadow_proxy(dest_dir, upstream, *, port=8787, owner="local-operator", retain_days=30):
+def start_shadow_proxy(dest_dir, upstream, *, port=8787, owner="local-operator", retain_days=30, allow_embed=False):
     """Run a localhost-only (127.0.0.1) shadow-capture reverse proxy with automatic secret redaction."""
     parsed = urlparse(upstream)
     tool.check(parsed.scheme in ("http", "https") and bool(parsed.netloc), "provide a valid --upstream URL")
+    tool.check(isinstance(owner, str) and owner.strip(), "provide --owner")
+    tool.check(isinstance(retain_days, int) and 1 <= retain_days <= 3650, "invalid retention window")
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     auth_file = dest_dir / "authority.json"
     if not auth_file.exists():
         auth_file.write_text(json.dumps({
             "owner": owner,
-            "uses": ["map", "fit", "embed", "run", "replay"],
+            "uses": ["map", "fit", "run", "replay"] + (["embed"] if allow_embed else []),
             "retain_until": str(tool.today() + timedelta(days=retain_days)),
         }, indent=2) + "\n", encoding="utf-8")
     capture_log = dest_dir / "captured.jsonl"
+    tool.authorize(dest_dir, "map")
+    capture_lock = threading.Lock()
     base_url = upstream.rstrip("/")
 
     class ProxyHandler(BaseHTTPRequestHandler):
@@ -468,8 +480,25 @@ def start_shadow_proxy(dest_dir, upstream, *, port=8787, owner="local-operator",
             return None
 
         def do_POST(self):
-            length = int(self.headers.get("Content-Length", "0"))
-            raw_body = self.rfile.read(length) if length > 0 else b""
+            # BaseHTTPRequestHandler normalizes leading double slashes. Check the wire target too.
+            target = self.requestline.split()[1]
+            if (not target.startswith("/") or target.startswith("//") or "\\" in target
+                    or "#" in target or any(ord(c) < 33 or ord(c) > 126 for c in target)):
+                return self.send_error(400, "Invalid request target")
+            lengths = self.headers.get_all("Content-Length", [])
+            if "Transfer-Encoding" in self.headers or len(lengths) != 1:
+                return self.send_error(400, "Expected a single Content-Length")
+            try:
+                if not re.fullmatch(r"[0-9]+", lengths[0]):
+                    raise ValueError
+                length = int(lengths[0])
+            except ValueError:
+                return self.send_error(400, "Invalid Content-Length")
+            if length > 10 * 1024 * 1024:
+                return self.send_error(413, "Payload Too Large")
+            raw_body = self.rfile.read(length)
+            if len(raw_body) != length:
+                return self.send_error(400, "Incomplete body")
             fwd_headers = {
                 k: v for k, v in self.headers.items()
                 if k.lower() not in ("host", "content-length", "connection")
@@ -494,13 +523,14 @@ def start_shadow_proxy(dest_dir, upstream, *, port=8787, owner="local-operator",
                 req_json = scrub_secrets(json.loads(raw_body.decode("utf-8")))
                 resp_json = scrub_secrets(json.loads(resp_body.decode("utf-8")))
                 entry = {
-                    "id": f"cap-{int(datetime.now(timezone.utc).timestamp() * 1000)}",
-                    "path": self.path,
+                    "id": f"cap-{uuid4().hex}",
+                    "path": self.path.partition("?")[0],
                     "status": status,
                     "request": req_json,
                     "response": resp_json,
                 }
-                with capture_log.open("a", encoding="utf-8") as stream:
+                tool.authorize(dest_dir, "map")
+                with capture_lock, capture_log.open("a", encoding="utf-8") as stream:
                     stream.write(json.dumps(entry) + "\n")
             except (UnicodeError, ValueError):
                 pass

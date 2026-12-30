@@ -72,12 +72,13 @@ Have saved Anthropic, OpenAI, LiteLLM, Helicone, or Langfuse JSONL exports (or c
 # 1. Import saved logs (auto-detects provider, strips API keys, records authority & expiry)
 carryform-diff import claude-logs.jsonl private/triage --owner ops-team --retain-days 30
 
-# 2. Step through cases in your terminal to approve, edit, or save few-shot examples
+# 2. Step through cases in your terminal to approve or edit the saved calls
 carryform-diff review private/triage
 
 # 3. Fit a pinned local model, replay, and generate an offline HTML readiness report
 carryform-diff plan --context 1024 --kv-type q8
-carryform-diff fit private/triage granite33-2b-q4 private/granite.gguf --context 1024 --examples --kv-type q8
+carryform-diff fetch granite33-2b-q4 private/granite.gguf
+carryform-diff fit private/triage granite33-2b-q4 private/granite.gguf --context 1024 --kv-type q8
 carryform-diff replay private/triage --save --html private/readiness.html --md private/readiness.md
 ```
 

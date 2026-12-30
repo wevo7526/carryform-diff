@@ -212,6 +212,8 @@ def request_turns(request):
     else:
         allowed_choices = ({"type": "any"}, *({"type": "tool", "name": t["name"]} for t in tools))
         check(choice in allowed_choices, "expected tool_choice 'any' or a named tool")
+    if choice["type"] == "tool":
+        tools = [item for item in tools if item["name"] == choice["name"]]
     system = request.get("system", "")
     if isinstance(system, list):
         system = _extract_anthropic_text(system)

@@ -46,6 +46,9 @@ def arguments(argv):
     proxy.add_argument("--port", type=int, default=8787)
     proxy.add_argument("--owner", default="local-operator")
     proxy.add_argument("--retain-days", type=int, default=30)
+    for command in (imp, proxy):
+        command.add_argument("--allow-embed", action="store_true",
+                             help="authorize example storage in a new workflow")
 
     mapping = commands.add_parser("map", help="inspect the local mapping of a saved API request")
     mapping.add_argument("--cases", action="store_true", help="also validate paired records and approvals")
@@ -244,7 +247,9 @@ def fit(args, authority):
             "fits": True,
         }
         engine = open_engine(None, profile, backend=backend, endpoint=args.endpoint, model_name=args.model_name)
-        count = len(json.dumps(engine.tokens(instruction, text, history=turns if len(turns) > 1 else None, examples=chat_examples))) // 4
+        messages = engine.tokens(instruction, text, history=turns if len(turns) > 1 else None, examples=chat_examples)
+        count = engine.prompt_budget(messages)
+        profile["request_tokens_estimated"] = True
         recipe = {
             "version": VERSION, "runtime": engine.runtime_version, "backend": backend,
             "endpoint": engine.endpoint, "model_name": engine.model_name, "unpinned_weights": True,
@@ -333,7 +338,7 @@ def reopen(root, authority, load=True, *, device_override=None, gpu_layers_overr
         if model.is_absolute() or model.drive:
             raise ValueError("expected relative GGUF path")
         return doc["id"], recipe, excluded, open_engine(
-            root / model, profile, device_requested=device_override or "auto"
+            root / model, profile, device_requested=device
         )
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("malformed local.json") from exc
@@ -450,13 +455,15 @@ def execute(args):
     if args.action == "import":
         return ingest.import_logs(
             args.source, args.root,
-            owner=args.owner, retain_days=args.retain_days, provider_override=args.provider,
+            owner=args.owner, retain_days=args.retain_days, provider_override=args.provider, allow_embed=args.allow_embed,
         ), 0
     if args.action == "review":
-        return ingest.review_cases(args.root, save_examples=args.save_examples, provider=args.provider), 0
+        return ingest.review_cases(args.root, save_examples=args.save_examples, provider=args.provider,
+                                   output_stream=sys.stderr if args.json else sys.stdout), 0
     if args.action == "proxy":
         server = ingest.start_shadow_proxy(
-            args.root, args.upstream, port=args.port, owner=args.owner, retain_days=args.retain_days
+            args.root, args.upstream, port=args.port, owner=args.owner, retain_days=args.retain_days,
+            allow_embed=args.allow_embed,
         )
         print(f"Carryform shadow proxy listening on http://127.0.0.1:{args.port} -> {args.upstream}", flush=True)
         print(f"Scrubbed logs written to {args.root / 'captured.jsonl'}. Press Ctrl+C to stop.", flush=True)
