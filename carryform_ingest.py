@@ -533,21 +533,27 @@ def start_shadow_proxy(dest_dir, upstream, *, port=8787, owner="local-operator",
                     "request": req_json,
                     "response": resp_json,
                 }
-            except (UnicodeError, ValueError):
+            except (UnicodeError, ValueError, RecursionError):
                 entry = None  # Forward non-JSON responses without storing their body.
+            # Forward the actual result even if authority changed or logging failed.
+            # An invented failure after a completed request can cause a duplicate retry.
+            capture = "skipped"
             with capture_lock:
                 try:
                     tool.authorize(dest_dir, "map")
                 except (OSError, ValueError):
-                    return self.send_error(403, "Capture permission expired during request")
-                if entry is not None:
-                    try:
-                        with capture_log.open("a", encoding="utf-8") as stream:
-                            stream.write(json.dumps(entry) + "\n")
-                    except OSError:
-                        return self.send_error(507, "Capture log unavailable")
+                    capture = "permission-denied"
+                else:
+                    if entry is not None:
+                        try:
+                            with capture_log.open("a", encoding="utf-8") as stream:
+                                stream.write(json.dumps(entry) + "\n")
+                            capture = "saved"
+                        except (OSError, ValueError, RecursionError):
+                            capture = "write-failed"
 
             self.send_response(status)
+            self.send_header("X-Carryform-Capture", capture)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(resp_body)))
             self.end_headers()

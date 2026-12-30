@@ -88,6 +88,8 @@ Already running Ollama, `llama-server`, vLLM, or LM Studio locally? Test any loc
 carryform-diff fit private/triage granite33-2b-q4 --backend openai-compat --endpoint http://127.0.0.1:11434 --model-name granite3.3:2b
 ```
 
+The shadow proxy checks capture permission before forwarding and again before writing. A rejected request returns 403 before forwarding. After the upstream service responds, its status and body are preserved. Check the `X-Carryform-Capture` response header for `saved`, `skipped` (unsupported body), `permission-denied` or `write-failed`. Do not repeat a completed provider request to recover a missing capture.
+
 Need to capture local dev traffic cleanly? Run the localhost-only secret-scrubbing proxy (binds `127.0.0.1` only, never `0.0.0.0`):
 
 ```sh

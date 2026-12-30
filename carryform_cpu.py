@@ -405,6 +405,10 @@ def _format_messages(model, template, instruction, text, history=None):
     return tokens
 
 
+class _GenerationCancelled(RuntimeError):
+    """Cancellation is distinct from a normal end token and a decoding failure."""
+
+
 class Engine:
     def __init__(self, path, settings):
         try:
@@ -601,16 +605,23 @@ class Engine:
     def _decode(self, tokens, *, cancelled=None, on_token=None, **options):
         from llama_cpp import StoppingCriteriaList
 
+        interrupted = False
+
         def stop(*_):
-            return bool(cancelled and cancelled())
+            nonlocal interrupted
+            interrupted = interrupted or bool(cancelled and cancelled())
+            return interrupted
 
         if stop():
-            raise RuntimeError("cancelled")
+            raise _GenerationCancelled("cancelled")
         response = self.model.create_completion(
             prompt=tokens, stopping_criteria=StoppingCriteriaList([stop]),
             stream=on_token is not None, **options,
         )
         if on_token is None:
+            # llama.cpp uses the normal "stop" reason for a stopping criterion too.
+            if stop():
+                raise _GenerationCancelled("cancelled")
             self.completion_tokens = (response.get("usage") or {}).get("completion_tokens")
             return response["choices"][0]
         parts = []
@@ -618,7 +629,7 @@ class Engine:
         self.completion_tokens = 0
         for chunk in response:
             if stop():
-                raise RuntimeError("cancelled")
+                raise _GenerationCancelled("cancelled")
             choice = chunk["choices"][0]
             piece = choice["text"]
             if piece:
@@ -629,7 +640,7 @@ class Engine:
                 on_token(piece, self.completion_tokens)
             finish = choice.get("finish_reason") or finish
         if stop():
-            raise RuntimeError("cancelled")
+            raise _GenerationCancelled("cancelled")
         return {"text": "".join(parts), "finish_reason": finish}
 
     def complete(self, instruction, text, limit, grammar=None, cancelled=None, history=None, *, on_token=None):
@@ -657,9 +668,11 @@ class Engine:
             if choice["finish_reason"] != "stop":
                 raise RuntimeError("incomplete generation")
             return choice["text"], round(1000 * (perf_counter() - start))
+        except _GenerationCancelled:
+            raise
         except Exception as exc:
             if cancelled and cancelled():
-                raise RuntimeError("cancelled") from exc
+                raise _GenerationCancelled("cancelled") from exc
             raise RuntimeError("local generation failed or exceeded its limit") from exc
 
     def close(self):

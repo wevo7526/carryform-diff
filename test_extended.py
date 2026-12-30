@@ -221,6 +221,23 @@ class ExtendedFeatures(unittest.TestCase):
                 engine._decode([1]*4, cancelled=lambda: bool(received), **options)
             self.assertEqual(received, [("one", 1)])
 
+    def test_nonstreaming_cancel_cannot_pass_as_normal_stop(self):
+        from types import SimpleNamespace
+        engine = cpu.Engine.__new__(cpu.Engine)
+        engine._grammar_for = lambda _: None
+        engine.max_output_tokens = 64
+
+        def complete(**options):
+            self.assertFalse(options["stream"])
+            self.assertTrue(options["stopping_criteria"][0]())
+            return {"choices":[{"text":"{", "finish_reason":"stop"}]}
+
+        engine.model = SimpleNamespace(create_completion=complete)
+        flags = iter([False, True, False])
+        with patch.dict("sys.modules", {"llama_cpp":SimpleNamespace(StoppingCriteriaList=list)}):
+            with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                engine.generate([1], {}, cancelled=lambda: next(flags, False))
+
     def test_malformed_compat_usage(self):
         engine = cpu.OpenAICompatEngine("http://127.0.0.1:8000", "test", {})
         with patch.object(engine, "_post") as post:
@@ -482,7 +499,15 @@ class ExtendedFeatures(unittest.TestCase):
         self.assertEqual(len({row["id"] for row in data}), 24)
         self.assertEqual(sorted(row["request"]["index"] for row in data), list(range(24)))
         with patch.object(tool, "authorize", side_effect=[{}, ValueError("expired")]):
-            self.assertEqual(post("/v1/messages", b"{}"), 403)
+            with urlopen(req, timeout=5) as res:
+                self.assertEqual(res.status, 200)
+                self.assertTrue(json.loads(res.read())["ok"])
+                self.assertEqual(res.headers["X-Carryform-Capture"], "permission-denied")
+        with patch.object(type(cap_dir), "open", side_effect=OSError("no space")), patch.object(tool, "authorize", return_value={}):
+            with urlopen(req, timeout=5) as res:
+                self.assertEqual(res.status, 200)
+                self.assertTrue(json.loads(res.read())["ok"])
+                self.assertEqual(res.headers["X-Carryform-Capture"], "write-failed")
         (cap_dir / "authority.json").write_text("{}")
         with patch.object(ingest, "urlopen") as upstream:
             self.assertEqual(post("/v1/messages", b"{}"), 403)
