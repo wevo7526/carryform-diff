@@ -4,18 +4,22 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "carryform-diff"
-version = "0.1.0"
-description = "Find the structured decisions your new model got wrong."
+version = "0.2.0.dev0"
+description = "Move hosted tool calls to a local CPU and measure which decisions change."
 readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.10"
 dependencies = []
 
+[project.optional-dependencies]
+local = ["llama-cpp-python==0.3.19", "psutil==7.2.2"]
+
 [project.scripts]
 carryform-diff = "carryform_diff:main"
 
 [tool.setuptools]
-py-modules = ["carryform_diff"]
+py-modules = ["carryform_diff", "carryform_local", "carryform_cpu", "carryform_tool",
+              "carryform_starters", "carryform_sources", "carryform_trials"]
 
 [project.urls]
 Repository = "https://github.com/wevo7526/carryform-diff"

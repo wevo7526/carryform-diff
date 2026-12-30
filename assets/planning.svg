@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" role="img" aria-label="Planning">
+  <rect width="48" height="48" rx="12" fill="#084732"/>
+  <g fill="none" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M11 15l3 3 5-6M11 26l3 3 5-6M24 15h12M24 26h12M24 36h8"/>
+    <circle cx="15" cy="36" r="2.3" fill="#88e0af" stroke="none"/>
+  </g>
+</svg>

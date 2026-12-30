@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 312" width="1280" height="312" role="img" aria-labelledby="title desc">
+  <title id="title">Carryform Diff</title>
+  <desc id="desc">Move a Claude tool to your laptop. Green contour lines form two ridges.</desc>
+  <defs>
+    <linearGradient id="paper" x2="1" y2=".28">
+      <stop stop-color="#f5faf7"/><stop offset=".6" stop-color="#edf6f0"/><stop offset="1" stop-color="#deeee3"/>
+    </linearGradient>
+    <linearGradient id="ink">
+      <stop stop-color="#146548" stop-opacity="0"/><stop offset=".25" stop-color="#146548" stop-opacity=".5"/>
+      <stop offset=".6" stop-color="#084732"/><stop offset="1" stop-color="#084732"/>
+    </linearGradient>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="14" cy="14" r="1.15" fill="#146548" opacity=".23"/>
+    </pattern>
+    <path id="ridge" d="M365 326C560 312 623 299 716 222S829 96 893 137S967 207 1030 131S1133 -13 1207 66S1334 210 1460 80" stroke="url(#ink)" fill="none"/>
+    <g id="band">
+      <use xlink:href="#ridge" stroke-width="1.9"/>
+      <use xlink:href="#ridge" transform="matrix(1 0 0.009 0.996 -2.5 5.6)"/>
+      <use xlink:href="#ridge" transform="matrix(1 0 0.017964 0.992016 -4.9496 11.1776)"/>
+      <use xlink:href="#ridge" transform="matrix(1 0 0.026892 0.988048 -7.349 16.7329)"/>
+      <use xlink:href="#ridge" transform="matrix(1 0 0.035785 0.984096 -9.6984 22.266)"/>
+      <use xlink:href="#ridge" transform="matrix(1 0 0.044641 0.980159 -11.998 27.7769)"/>
+    </g>
+    <g id="land" stroke-width="1.1">
+      <use xlink:href="#band"/>
+      <use xlink:href="#band" transform="matrix(1 0 0.053463 0.976239 -14.248 33.2658)"/>
+      <use xlink:href="#band" transform="matrix(1 0 0.105655 0.953042 -26.7176 65.7411)"/>
+    </g>
+    <path id="cross" d="M-6 0H6M0 -6V6" stroke="#146548" stroke-width="1.7"/>
+  </defs>
+  <rect width="1280" height="312" fill="url(#paper)"/>
+  <path d="M686 0H1280V312H686Z" fill="url(#grid)"/>
+  <use xlink:href="#cross" x="714" y="42"/>
+  <use xlink:href="#cross" x="966" y="70"/>
+  <use xlink:href="#cross" x="1246" y="42"/>
+  <use xlink:href="#land"/>
+  <use xlink:href="#land" transform="matrix(1 0 0.156608 0.930397 -37.4509 97.4448)"/>
+  <use xlink:href="#land" transform="matrix(1 0 0.302315 0.865638 -59.6411 188.1072)"/>
+  <use xlink:href="#land" transform="matrix(1 0 0.437881 0.805386 -67.6329 272.4591)"/>
+  <g transform="translate(68 96) scale(1.44)" fill="none" stroke="#084732" stroke-width="5.3">
+    <path d="M43 4H22a20 20 0 1 0 0 40h21M38 12H22a12 12 0 1 0 0 24h16M33 20H22a4 4 0 1 0 0 8h11" transform="translate(7 0) skewX(-11)"/>
+  </g>
+  <g font-family="Inter, Arial, sans-serif">
+    <text x="159" y="158" fill="#082f24" font-size="82" font-weight="700" letter-spacing="-4">Carryform <tspan fill="#146548">Diff</tspan></text>
+    <text x="72" y="220" fill="#31594a" font-size="33" letter-spacing="-.65">Move a Claude tool to your laptop.</text>
+  </g>
+</svg>

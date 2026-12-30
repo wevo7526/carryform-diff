@@ -1,0 +1,5 @@
+include WORKFLOW.md SOURCES.md CONTRIBUTING.md
+include assets/*.svg
+include test_diff.py test_local.py test_migration.py
+prune private
+global-exclude *.gguf *.jsonl *.env

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 172" width="1200" height="172" role="img" aria-labelledby="title">
+  <title id="title">Saved API call to local model to decision report</title>
+  <defs>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="1" fill="#abd9c1" opacity=".2"/>
+    </pattern>
+    <g id="connector" fill="none" stroke="#90d7b0" stroke-width="2">
+      <path d="M0 0H112M102 -8L112 0 102 8"/>
+      <circle cx="0" r="4" fill="#90d7b0"/>
+    </g>
+  </defs>
+  <rect width="1200" height="172" fill="#062f23"/>
+  <rect width="1200" height="172" fill="url(#dots)"/>
+  <g stroke="#91e5b3" stroke-linejoin="round" stroke-linecap="round" fill="none" stroke-width="3">
+    <path d="M72 60H99L113 74V112H72ZM98 60V75H113M83 86H101M83 96H96"/>
+    <rect x="478" y="65" width="42" height="42" rx="6"/>
+    <path d="M489 58V65M499 58V65M509 58V65M489 107V114M499 107V114M509 107V114M471 76H478M471 86H478M471 96H478M520 76H527M520 86H527M520 96H527M491 78H507V94H491Z"/>
+    <path d="M896 71H934M915 62V80M896 101H934"/>
+  </g>
+  <g fill="#f7fff9" font-family="Inter, Arial, sans-serif" font-weight="600" font-size="28" letter-spacing="-.8">
+    <text x="136" y="96">Saved API call</text>
+    <text x="551" y="96">Local model</text>
+    <text x="957" y="96">Decision diff</text>
+  </g>
+  <use xlink:href="#connector" x="338" y="86"/>
+  <use xlink:href="#connector" x="752" y="86"/>
+</svg>

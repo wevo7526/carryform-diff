@@ -8,7 +8,7 @@ import re
 import sys
 from time import sleep
 
-VERSION = "0.1.0"
+VERSION = "0.2.0.dev0"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
 MISSING = object()
 
@@ -123,7 +123,14 @@ def render(result, play=False):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in ("init", "map", "plan", "fetch", "fit", "replay", "run", "optimize") and not Path(argv[0]).is_file():
+        from carryform_local import local_main
+        return local_main(argv)
+    parser = argparse.ArgumentParser(
+        description="Move a hosted tool call to your CPU, or compare recorded JSONL files.",
+        epilog="Local workflow: init, map, plan, fetch, fit, replay, optimize, run. Try 'init --help'.",
+    )
     parser.add_argument("files", nargs="*", type=Path, metavar="FILE", help="approved, before, after (JSONL)")
     parser.add_argument("--demo", action="store_true", help="run a built-in example")
     parser.add_argument("--play", action="store_true", help="reveal the demo in a terminal")

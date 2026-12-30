@@ -1,0 +1,7 @@
+# Contributing to Carryform Diff
+
+Start with a small reproducible case. Use invented inputs, short opaque IDs and a human-reviewed expected result. Never include actual provider logs, credentials, customer information, model files or local recipes in issues or patches.
+
+Run `python -m unittest -v` and `python carryform_diff.py --demo` from the checkout. Contract tests require only the Python standard library. For an adapter change include one valid saved call, a rejection case and a link to the provider's format. For a runtime change document the exact target, processor, context, settings and failures separately. Do not download weights in CI.
+
+Preserve one explicitly selected local target and the distinction between source output, human approval and execution error. Keep example data separate from claims about real migrations.
