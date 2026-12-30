@@ -1,4 +1,4 @@
-# Contributing to Carryform Diff
+# Contributing to Carryform Local
 
 Keep `main` as the default branch. Start feature branches from `origin/dev` and open PRs with `gh pr create --base dev`. Promote reviewed changes with a separate PR from this repository's `dev` to `main`. Use a merge commit for promotion to preserve the shared history.
 

@@ -1,4 +1,4 @@
-<h1 align="center"><img src="assets/banner.svg" width="100%" alt="Carryform Diff: Migrate off Claude. Own your intelligence."></h1>
+<h1 align="center"><img src="assets/banner.svg" width="100%" alt="Carryform Local: Migrate off Claude. Own your intelligence."></h1>
 
 <p align="center">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-084732?style=flat-square">
@@ -10,17 +10,17 @@
 <p align="center">
   <a href="#10-second-quickstart"><strong>Quickstart</strong></a> &nbsp;·&nbsp;
   <a href="#bring-your-saved-api-calls">Saved API formats</a> &nbsp;·&nbsp;
-  <a href="#real-world-claude-migration">Real traffic workflow</a> &nbsp;·&nbsp;
+  <a href="#real-world-claude-migration-3-steps">Real traffic workflow</a> &nbsp;·&nbsp;
   <a href="#install-by-platform">Install</a> &nbsp;·&nbsp;
   <a href="#hold-to-pass-a-real-local-run">Verified run</a> &nbsp;·&nbsp;
-  <a href="#carryform-diff-vs-carryform-platform">CLI vs. Platform</a>
+  <a href="#carryform-local-vs-carryform-platform">CLI vs. Platform</a>
 </p>
 
 ## Migrate off Claude. Own your intelligence.
 
 **Test whether a local open-weights model can replace a hosted API decision without losing the expert corrections you already taught your system.**
 
-Carryform Diff compiles saved tool calls into a pinned, offline local recipe, replays your held-out cases with grammar-constrained decoding, and counts every **kept**, **lost**, **fixed**, and **missed** field against human approvals. A gain never cancels a loss. Once verified, you can remove the hosted records and run completely offline on hardware you own.
+Carryform Local compiles saved tool calls into a pinned, offline local recipe, replays your held-out cases with grammar-constrained decoding, and counts every **kept**, **lost**, **fixed**, and **missed** field against human approvals. A gain never cancels a loss. Once verified, you can remove the hosted records and run completely offline on hardware you own.
 
 <img src="assets/pipeline.svg" width="100%" alt="Saved API call -> local model -> decision diff">
 
@@ -28,7 +28,7 @@ Carryform Diff compiles saved tool calls into a pinned, offline local recipe, re
 
 ## 10-second quickstart
 
-See a field-level regression diff immediately using the zero-dependency Python 3.10+ core:
+Carryform Local is free under the MIT license. The package and command remain `carryform-diff`. Run the built-in comparison with Python 3.10+ and the standard library:
 
 ```sh
 # From this checkout (zero external dependencies)
@@ -50,7 +50,7 @@ Exit code **1** blocks CI whenever `lost > 0` (or when any error remains with `-
 
 ## Bring your saved API calls
 
-Carryform Diff includes **five offline provider adapters** (`carryform_sources.py`) that read saved single-turn or multi-turn request/response bodies without provider keys, logins, or SDKs:
+Carryform Local includes **five offline provider adapters** (`carryform_sources.py`) that read saved single-turn or multi-turn request/response bodies without provider keys, logins, or SDKs:
 
 | Provider (`--provider`) | Format supported | Multi-turn & Multi-tool |
 | --- | --- | --- |
@@ -229,11 +229,13 @@ Optional Ed25519 bundle signing extra: `uv pip install ".[sign]"`.
 
 ---
 
-## Carryform Diff vs. Carryform Platform
+## Carryform Local vs. Carryform Platform
+
+The free Local CLI works without a subscription. Planned options include **Solo** ($49.99 USD per month for the individual workstation) and **Enterprise** (custom pricing for organizations). The paid plans are separate from this MIT package.
 
 When a base local model cannot clear the gate with prompting alone, export your verified workflow (without weights) via `carryform-diff export-bundle private/triage -o triage.tar.gz` and hand it off to Carryform Platform:
 
-| Capability | Carryform Diff (Free, MIT, Local CLI) | Carryform Platform (`carryform.co`) |
+| Capability | Carryform Local (Free, MIT, Local CLI) | Carryform Platform (`carryform.co`) |
 | --- | --- | --- |
 | Zero-dependency field-level diff & CI gate | Included (`.github/workflows/gate-example.yml`) | Uses the same regression contract |
 | Offline provider adapters (Claude, OpenAI, Azure, Bedrock, Vertex) | Included | Consumes exported `carryform.diff-bundle/1` archives |

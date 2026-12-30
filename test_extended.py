@@ -196,6 +196,13 @@ class ExtendedFeatures(unittest.TestCase):
         self.assertEqual(json.loads(raw), {"allow": True})
         self.assertGreaterEqual(elapsed, 0)
 
+    def test_compat_error_does_not_retry_in_a_different_mode(self):
+        engine = cpu.OpenAICompatEngine("http://127.0.0.1:8000", "test", {})
+        with patch.object(engine, "_post", side_effect=RuntimeError("unavailable")) as post:
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                engine.generate([], {})
+            post.assert_called_once()
+
     def test_import_review_report_and_export_bundle(self):
         # Build a Helicone/LiteLLM-style JSONL export with embedded API key to test scrubbing
         log_file = self.tmp / "claude_export.jsonl"
@@ -284,6 +291,12 @@ class ExtendedFeatures(unittest.TestCase):
             md_body = md_out.read_text(encoding="utf-8")
             self.assertIn("#084732", html_body)
             self.assertIn("@media print", html_body)
+            self.assertIn("Carryform Local", html_body)
+            self.assertIn("Carryform Local", md_body)
+            self.assertIn("Weight SHA-256", html_body)
+            self.assertIn(sha256(b"test").hexdigest(), html_body)
+            self.assertIn("data:font/woff2", html_body)
+            self.assertNotRegex(html_body, r"https?://")
             self.assertNotIn("\u2014", html_body)
             self.assertNotIn("\u2014", md_body)
             self.assertNotIn("https://cdn", html_body)

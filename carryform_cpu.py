@@ -620,6 +620,7 @@ class Engine:
                 prompt=tokens, grammar=grammar, temperature=temperature, seed=seed,
                 max_tokens=limit, repeat_penalty=1.0,
             )
+            self.completion_tokens = (result.get("usage") or {}).get("completion_tokens")
             choice = result["choices"][0]
             if choice["finish_reason"] != "stop":
                 raise RuntimeError("incomplete generation")
@@ -689,13 +690,17 @@ class OpenAICompatEngine:
 
     def _post(self, payload):
         from urllib.error import HTTPError, URLError
-        from urllib.request import Request, urlopen
+        from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+        class NoRedirect(HTTPRedirectHandler):
+            def redirect_request(self, *args):
+                return None
 
         url = self.endpoint + ("/chat/completions" if self.endpoint.endswith("/v1") else "/v1/chat/completions")
         data = json.dumps(payload).encode("utf-8")
         req = Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
         try:
-            with urlopen(req, timeout=120) as resp:
+            with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=120) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except (HTTPError, URLError, OSError, ValueError) as exc:
             raise RuntimeError(f"local server call failed at {url}: {exc}") from exc
@@ -714,12 +719,8 @@ class OpenAICompatEngine:
                 "json_schema": {"name": "carryform_decision", "strict": True, "schema": schema},
             },
         }
-        try:
-            body = self._post(payload)
-        except RuntimeError:
-            # Fallback for local servers that only support json_object mode (still validated locally).
-            payload["response_format"] = {"type": "json_object"}
-            body = self._post(payload)
+        body = self._post(payload)
+        self.completion_tokens = (body.get("usage") or {}).get("completion_tokens")
         try:
             choice = body["choices"][0]
             content = choice["message"]["content"]

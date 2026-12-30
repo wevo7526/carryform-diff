@@ -465,7 +465,7 @@ def execute(args):
             args.root, args.upstream, port=args.port, owner=args.owner, retain_days=args.retain_days,
             allow_embed=args.allow_embed,
         )
-        print(f"Carryform shadow proxy listening on http://127.0.0.1:{args.port} -> {args.upstream}", flush=True)
+        print(f"Carryform Local shadow proxy listening on http://127.0.0.1:{args.port} -> {args.upstream}", flush=True)
         print(f"Scrubbed logs written to {args.root / 'captured.jsonl'}. Press Ctrl+C to stop.", flush=True)
         try:
             server.serve_forever()
@@ -537,6 +537,7 @@ def execute(args):
     max_output = recipe.get("max_output_tokens", cpu.OUTPUT_TOKENS)
     meta = {
         "recipe_id": identity, "target": recipe["target"], "load_ms": engine.load_ms,
+        "weight_sha256": recipe.get("sha256") or None,
         "provider": recipe.get("provider", "anthropic"), "temperature": temperature,
         "context": recipe["context"], "threads": recipe["threads"], "examples": len(recipe["examples"]),
         "device": recipe.get("device", "cpu"), "kv_type": recipe.get("kv_type", "f16"),
@@ -556,7 +557,7 @@ def execute(args):
 
     source, cases, workload_id = workload(root, recipe, excluded)
     expected, before, after, timings = {}, {}, {}, {}
-    elapsed_ms = {}
+    observations = []
     details = {}
     for uid, row in cases.items():
         text, recorded, approved, _group = row[:4]
@@ -568,7 +569,10 @@ def execute(args):
                 engine, task, instruction, text, temperature, seed,
                 history=turns, examples=chat_examples, max_tokens=max_output,
             )
-            elapsed_ms[uid] = round(1000 * (perf_counter() - start))
+            tokens = getattr(engine, "completion_tokens", None)
+            observations.append({"id": uid, "group": _group, "status": "valid", "seed": seed,
+                                 "tokens": tokens if type(tokens) is int and tokens >= 0 else None,
+                                 "elapsed_ms": round(1000 * (perf_counter() - start))})
         except (ValueError, RuntimeError) as exc:
             raise type(exc)(f"{uid}: {exc}, no complete comparison") from exc
         before[uid], expected[uid] = recorded, approved
@@ -577,8 +581,8 @@ def execute(args):
     report = compare(expected, before, after)
     lost = {row["id"] for row in report["changes"] if row["change"] == "lost"}
     failed = lost | {row["id"] for row in report["changes"] if row["change"] == "missed"}
-    observations = [{"id": uid, "group": row[3], "failure": uid in failed, "regression": uid in lost,
-                     "elapsed_ms": elapsed_ms[uid]} for uid, row in cases.items()]
+    for obs in observations:
+        obs.update(failure=obs["id"] in failed, regression=obs["id"] in lost)
     result = {**meta, "format": "carryform.diff-trial/1", "source": source,
               "generation_ms": timings, "peak_mib": cpu.peak_mib(),
               "exact_cases": len(cases) - len(failed), **report, "workload_id": workload_id,

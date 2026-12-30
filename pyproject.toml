@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "carryform-diff"
 version = "0.2.0.dev0"
-description = "Migrate hosted AI tool calls to verified local inference and measure every changed decision."
+description = "Carryform Local compares saved tool calls with local model outputs against approved decisions."
 readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.10"
@@ -33,6 +33,7 @@ sign = ["cryptography>=44.0"]
 carryform-diff = "carryform_diff:main"
 
 [tool.setuptools]
+packages = ["carryform_fonts"]
 py-modules = [
   "carryform_diff",
   "carryform_local",
@@ -44,6 +45,9 @@ py-modules = [
   "carryform_report",
   "carryform_ingest",
 ]
+
+[tool.setuptools.package-data]
+carryform_fonts = ["*.woff2", "*-LICENSE.txt"]
 
 [project.urls]
 Homepage = "https://carryform.co/"

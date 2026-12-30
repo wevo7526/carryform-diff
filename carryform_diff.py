@@ -188,7 +188,7 @@ def render(result, play=False):
         print(f"\033[{style}m{line}\033[0m" if color else line, flush=True)
 
     total = result["fields"]
-    emit("  CARRYFORM  /  DIFF", "1;36")
+    emit("  CARRYFORM  /  LOCAL", "1;36")
     for label in ("before", "after"):
         n = result[label]
         emit(f"  {label:6}   {n}/{total}   {100*n/total:.1f}%", "1", .5)

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-labelledby="sp-title sp-desc">
-  <title id="sp-title">Carryform Diff: Migrate off Claude. Own your intelligence.</title>
+  <title id="sp-title">Carryform Local: Migrate off Claude. Own your intelligence.</title>
   <desc id="sp-desc">Offline local AI migration comparator and verifier with zero-dependency core.</desc>
   <rect width="1280" height="640" fill="#FFFFFF"/>
   <rect x="0" y="0" width="1280" height="10" fill="#084732"/>
@@ -7,7 +7,7 @@
   <g transform="translate(72 88) scale(1.3)" fill="none" stroke="#084732" stroke-width="5.2" stroke-linecap="round">
     <path d="M43 4H22a20 20 0 1 0 0 40h21M38 12H22a12 12 0 1 0 0 24h16M33 20H22a4 4 0 1 0 0 8h11" transform="translate(7 0) skewX(-11)"/>
   </g>
-  <text x="158" y="132" fill="#082F24" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="40" font-weight="700" letter-spacing="-1.6">Carryform <tspan fill="#146548">Diff</tspan></text>
+  <text x="158" y="132" fill="#082F24" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="40" font-weight="700" letter-spacing="-1.6">Carryform <tspan fill="#146548">Local</tspan></text>
   <text x="72" y="252" fill="#082F24" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="62" font-weight="600" letter-spacing="-2.8">Migrate off Claude.</text>
   <text x="72" y="324" fill="#084732" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="62" font-weight="600" letter-spacing="-2.8">Own your intelligence.</text>
   <text x="72" y="396" fill="#455E55" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="24">Verify local open-weights models against human-approved</text>

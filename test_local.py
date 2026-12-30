@@ -95,6 +95,8 @@ class LocalWorkflow(unittest.TestCase):
         self.assertIn("duplicate replay", self.cli("optimize", *trial, *trial, *limits)[2])
         path = self.root / "replay.json"
         report = json.loads(path.read_text())
+        draw = report["report"]["observations"][0]
+        self.assertEqual((draw["seed"], draw["status"], draw["tokens"]), (42, "valid", None))
         report["report"]["peak_mib"] += 1
         path.write_text(json.dumps(report))
         self.assertIn("changed replay", self.cli("optimize", *trial, *limits)[2])

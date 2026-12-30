@@ -2,6 +2,8 @@
 
 Zero external CDNs, zero external fonts, print-ready CSS, and Carryform visual tokens.
 """
+from base64 import b64encode
+from importlib.resources import files
 from datetime import datetime, timezone
 from html import escape
 import json
@@ -49,75 +51,99 @@ def _cost_projection(cost_params):
     }
 
 
+def _fonts():
+    # Keep CLI comparisons independent of the renderer and the browser offline.
+    fonts = files("carryform_fonts")
+    styles = []
+    for name in ("inter", "geist-mono"):
+        data = b64encode((fonts / f"{name}.woff2").read_bytes()).decode("ascii")
+        notice = (fonts / f"{name}-LICENSE.txt").read_bytes()
+        styles.append(f"@font-face{{font-family:{name};src:url(data:font/woff2;base64,{data});"
+                      "font-weight:100 900;font-display:swap}"
+                      f"/* SIL OFL notice (base64): {b64encode(notice).decode('ascii')} */")
+    return "".join(styles)
+
+
 _REPORT_CSS = """
-:root{
-  --paper:#FFFFFF;--ink:#082F24;--forest:#084732;--evergreen:#146548;
-  --body:#455E55;--mist:#F2F8F4;--rule:#D6E4DC;
-  --crimson:#9E2A2B;--crimson-bg:#FBF4F4;--amber:#9A5B13;--amber-bg:#FDF9F1;
-  --sans:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
-  --mono:"Geist Mono","SFMono-Regular",Consolas,"Liberation Mono",monospace;
-}
+:root{--ink:#082F24;--forest:#084732;--rule:#D6E4DC;--mist:#F2F8F4;--body:#455E55;--mono:geist-mono,Consolas,monospace}
 *{box-sizing:border-box}
-body{margin:0;background:var(--paper);color:var(--ink);font:400 15px/1.6 var(--sans);
-  letter-spacing:-.014em;font-variant-numeric:tabular-nums}
-.wrap{max-width:1040px;margin:0 auto;padding:40px 28px 68px}
-header{display:flex;align-items:center;justify-content:space-between;gap:16px;
-  padding-bottom:18px;border-bottom:1px solid var(--rule);flex-wrap:wrap}
-.brand{display:flex;align-items:center;gap:10px;font-weight:620;font-size:21px;letter-spacing:-.045em;color:var(--ink)}
-.meta{font:450 11.5px/1.5 var(--mono);color:var(--body);text-transform:uppercase;letter-spacing:.06em}
-.verdict{margin:24px 0 0;padding:24px 0;border-bottom:1px solid var(--rule);
-  display:flex;justify-content:space-between;align-items:flex-end;gap:20px;flex-wrap:wrap}
-.verdict[data-state="ready"]{border-top:2px solid var(--forest)}
-.verdict[data-state="hold"]{border-top:2px solid var(--crimson)}
-.verdict h1{margin:10px 0 6px;font-size:clamp(26px,3.2vw,36px);font-weight:540;letter-spacing:-.05em;line-height:1.12}
-.verdict p{margin:0;color:var(--body);font-size:14px}
-.badge{display:inline-flex;align-items:center;padding:3px 9px;border-radius:3px;
-  font:600 10.5px/1.25 var(--mono);text-transform:uppercase;letter-spacing:.07em}
-.badge-ready{background:var(--forest);color:#fff}
-.badge-hold{background:var(--crimson);color:#fff}
-.badge-lost{background:var(--crimson-bg);color:var(--crimson);border:1px solid #E8C5C5}
-.badge-missed{background:var(--amber-bg);color:var(--amber);border:1px solid #EDD7B4}
-.badge-fixed{background:var(--mist);color:var(--forest);border:1px solid #B7D9C6}
-.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-bottom:1px solid var(--rule)}
-.card{padding:20px 20px 20px 0}
-.card+.card{padding-left:20px;border-left:1px solid var(--rule)}
-.card .label{font:500 10.5px/1.3 var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--body)}
-.card .val{margin-top:8px;font-size:24px;font-weight:550;letter-spacing:-.045em;color:var(--ink)}
-.card .sub{margin-top:4px;font:450 11.5px/1.4 var(--mono);color:var(--body)}
-section{margin-top:34px}
-h2{font-size:17px;font-weight:580;letter-spacing:-.03em;margin:0 0 12px;padding-bottom:8px;border-bottom:1px solid var(--rule)}
-.scroll{overflow-x:auto;border-bottom:1px solid var(--rule)}
-table{width:100%;border-collapse:collapse;font-size:13px;text-align:left}
-th{color:var(--body);font:550 10.5px/1.3 var(--mono);text-transform:uppercase;
-  letter-spacing:.06em;padding:10px 14px 10px 0;border-bottom:1px solid var(--rule);white-space:nowrap}
-td{padding:11px 14px 11px 0;border-top:1px solid var(--rule);vertical-align:top}
-td.mono,code{font-family:var(--mono);font-size:12px}
-.counts{display:flex;gap:24px;flex-wrap:wrap;padding:14px 0;border-bottom:1px solid var(--rule)}
-.pill{font:500 12px var(--mono);color:var(--ink)}
-.calc{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;padding:20px;
-  border:1px solid var(--rule);border-radius:4px;background:var(--mist)}
-.calc label{display:block;font-size:12px;font-weight:550;color:var(--ink)}
-.calc input{margin-top:6px;width:100%;padding:8px 10px;border:1px solid #B5CBBF;border-radius:3px;
-  font:500 13px var(--mono);background:#fff;color:var(--ink)}
-.calc input:focus-visible{outline:2px solid var(--evergreen);outline-offset:2px}
-.calc-out{grid-column:1/-1;display:flex;gap:20px;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--rule);
-  font:500 12.5px var(--mono)}
-.note{margin-top:12px;font-size:12.5px;color:var(--body)}
-footer{margin-top:44px;padding-top:16px;border-top:1px solid var(--rule);font:450 11px/1.6 var(--mono);color:var(--body);
-  display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
-@media(max-width:820px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.card:nth-child(3){padding-left:0;border-left:0;border-top:1px solid var(--rule)}.card:nth-child(4){border-top:1px solid var(--rule)}.calc{grid-template-columns:1fr}}
-@media(max-width:500px){.grid{grid-template-columns:1fr}.card+.card{padding-left:0;border-left:0;border-top:1px solid var(--rule)}.wrap{padding:20px 14px 40px}}
+body{margin:0;background:white;color:var(--ink);font:400 15px/1.5 Inter,Arial,sans-serif;letter-spacing:-.015em}
+.wrap{width:min(1100px,90%);margin:auto;padding:32px 0}
+header,footer,.brand,.verdict,.outcomes{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{padding-bottom:24px}
+.brand{font-size:23px;font-weight:620;letter-spacing:-.05em;gap:9px}
+.meta,code,.mono,.badge,dd,dt,input,.calc-out,th,.outcomes{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.meta,dt,th{font-size:11px;letter-spacing:.045em;text-transform:uppercase;color:var(--body)}
+.verdict>div:first-child{flex:1 1 440px}
+.verdict{padding:26px 30px;background:var(--mist);border-left:4px solid #146548;border-radius:0 6px 6px 0}
+.verdict[data-state=hold]{background:#FEF5E7;border-left-color:#9A5B13}
+.badge{display:inline-block;border-radius:4px;padding:3px 8px;font-size:11px;font-weight:600;letter-spacing:.03em}
+.badge-hold{color:white;background:#9A5B13}
+.badge-ready{color:white;background:#146548}
+.badge-fixed{color:#146548;background:#E8F5EE}
+.badge-missed{color:#9A5B13;background:#FEF5E7}
+.badge-lost{color:#B42318;background:#FEECEB}
+h1,h2{letter-spacing:-.045em;line-height:1.1;font-weight:570}
+h1{margin:14px 0 10px;font-size:clamp(26px,3vw,38px)}
+h2{margin:0 0 14px;font-size:24px}
+p{margin:0;color:var(--body);overflow-wrap:anywhere}
+code{color:var(--forest);font-size:.92em}
+.outcomes{justify-content:start;gap:10px 32px;font-size:13px;margin:22px 0;color:var(--body)}
+dl{margin:0;display:grid;grid-template-columns:repeat(4,1fr) 1.6fr 1.25fr 1.9fr;border-block:1px solid var(--rule)}
+dl div{padding:20px 14px;min-width:0}
+dl div+div{border-left:1px solid var(--rule)}
+dd{margin:8px 0 0;line-height:1.2;font-size:26px;font-weight:540;letter-spacing:-.04em;overflow-wrap:anywhere}
+dd.digest{font-size:12px;line-height:1.6;letter-spacing:0}
+dd.empty{font-size:13px;color:var(--body);letter-spacing:0}
+.fingerprint{display:block;font-size:11px;overflow-wrap:anywhere;letter-spacing:0}
+section{margin-top:36px}
+.scroll{overflow:auto}
+table{border-collapse:collapse;width:100%;text-align:left;font-size:13px}
+th{background:var(--mist);font-weight:550}
+td,th{border-bottom:1px solid var(--rule);padding:12px 16px;overflow-wrap:anywhere}
+td{vertical-align:top}
+.note,footer{font-size:13px;color:var(--body)}
+.note{margin:14px 0}
+.calc{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;font-size:13px}
+input{width:100%;display:block;border:1px solid var(--rule);border-radius:4px;padding:10px;margin-top:8px}
+input:focus-visible{outline:2px solid #146548}
+.calc-out{grid-column:1/-1;background:#061F18;color:white;border-radius:5px;padding:16px}
+footer{margin-top:36px;padding-top:18px;border-top:1px solid var(--rule)}
+@media screen and (max-width:970px){
+  dl{grid-template-columns:repeat(4,minmax(0,1fr))}
+  dl div:nth-child(n+5){border-top:1px solid var(--rule)}
+  dl div:nth-child(5){border-left:none}
+  dl div:last-child{grid-column:span 2}
+}
+@media screen and (max-width:650px){
+  .wrap{padding-top:22px}header{gap:7px}.meta{font-size:10px}
+  .verdict{padding:20px 16px}.outcomes{gap:5px;margin:16px 0;font-size:12px;flex-direction:column;align-items:start}
+  dl div{padding:14px 8px}dt{font-size:10px}dd{font-size:22px}
+  dl div:nth-child(n+5){grid-column:span 2}dl div:last-child{grid-column:1/-1;border-left:0}
+  .calc{grid-template-columns:1fr}td,th{padding:10px 7px;font-size:12px}
+  table.wide{min-width:800px}section{margin-top:26px}h2{font-size:22px}
+}
+@page{size:auto;margin:14mm}
 @media print{
-  body{font-size:12px}.wrap{max-width:none;padding:0}
-  .verdict,.card,.scroll,.calc{break-inside:avoid}
-  .calc input{border:none;padding:2px 0;background:transparent}
+  *{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+  body{font-size:10pt}.wrap{width:100%;padding:0}header{padding-bottom:12pt}
+  h1{font-size:21pt}h2{font-size:15pt;break-after:avoid}
+  .meta,dt,th{font-size:7pt;letter-spacing:0}
+  .verdict{padding:12pt}.outcomes{margin:12pt 0;font-size:9pt}
+  dd{font-size:13pt}dl div{padding:8pt 4pt}dd.digest,dd.empty{font-size:7pt}
+  section,footer{margin-top:16pt}
+  .scroll{overflow:visible}table{table-layout:fixed}thead{display:table-header-group}
+  td,th{padding:5pt;font-size:8pt}td .badge{font-size:7pt;padding:2pt}
+  .verdict,dl,tr,footer,.calc{break-inside:avoid}
+  .note,footer,.calc{font-size:8pt}.worksheet:has(input:placeholder-shown){display:none}
+  input{border:0;padding:0}.fingerprint{font-size:6pt}
 }
 """
 
 _MARK_SVG = (
-    '<svg width="26" height="26" viewBox="0 0 48 48" fill="none" aria-hidden="true">'
-    '<path d="M40 8H20a16 16 0 1 0 0 32h20M35 15H20a9 9 0 1 0 0 18h15M30 22H20a2 2 0 1 0 0 4h10" '
-    'stroke="#084732" stroke-width="3.6" stroke-linecap="round"/></svg>'
+    '<svg width="32" height="30" viewBox="0 0 52 48" fill="none" aria-hidden="true">'
+    '<path d="M43 4H22a20 20 0 1 0 0 40h21M38 12H22a12 12 0 1 0 0 24h16M33 20H22a4 4 0 1 0 0 8h11" '
+    'transform="translate(7 0) skewX(-11)" stroke="#084732" stroke-width="5.3"/></svg>'
 )
 
 
@@ -129,8 +155,8 @@ def _cost_script_html(cost_params):
     a_val = "" if api_rate is None else str(api_rate)
     l_val = "" if local_cost is None else str(local_cost)
     return f"""
-<section>
-  <h2>Transparent API vs. Local Cost Worksheet</h2>
+<section class="worksheet">
+  <h2>Monthly cost comparison</h2>
   <p class="note">Supply your own monthly call volume, hosted API unit rate, and full local hardware/operations cost. No savings are assumed or pre-filled.</p>
   <div class="calc" id="cost-calc">
     <label>Monthly decisions (calls)<input type="number" id="c-calls" min="0" step="1000" placeholder="e.g. 100000" value="{escape(c_val)}"></label>
@@ -161,11 +187,11 @@ def _cost_script_html(cost_params):
 
 def render_replay_markdown(result, *, details=None, cost_params=None):
     exact_pass = result["exact_cases"] == result["cases"]
-    headline = "All recorded cases matched approvals. Review before use." if exact_pass else "HOLD - local errors remain"
     stats = _latency_stats(result.get("observations", []))
     c = result["counts"]
+    headline = "All recorded cases matched approvals. Review before use." if exact_pass else "HOLD - local errors remain"
     lines = [
-        "# Carryform Diff Migration Readiness Report",
+        "# Carryform Local Migration Readiness Report",
         "",
         f"**Gate verdict:** {headline}",
         "",
@@ -228,11 +254,28 @@ def render_replay_html(result, *, details=None, cost_params=None):
     exact_pass = result["exact_cases"] == result["cases"]
     state = "ready" if exact_pass else "hold"
     badge_text = "READY FOR REVIEW" if exact_pass else "HOLD"
-    headline = "All recorded cases matched approvals. Review before use." if exact_pass else "HOLD - local errors remain"
     stats = _latency_stats(result.get("observations", []))
     c = result["counts"]
+    if exact_pass:
+        headline = "All recorded cases matched."
+    elif c["lost"]:
+        headline = "One field regressed." if c["lost"] == 1 else f"{c['lost']} fields regressed."
+    else:
+        headline = "Some fields still miss their approved values."
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    issues = [row for row in result.get("changes", []) if row["change"] in ("lost", "missed")]
+    issues = result.get("changes", [])
+    warm = result.get("observations", [])[1:]
+    warm_ms = _latency_stats(warm)["p50"] if warm else None
+    weight = result.get("weight_sha256") or result.get("sha256")
+    metrics = [("Kept", c["kept"]), ("Fixed", c["fixed"]), ("Lost", c["lost"]), ("Missed", c["missed"]),
+               ("Warm p50 · ms", warm_ms), ("Peak MiB", result.get("peak_mib") or None), ("Weight SHA-256", weight)]
+    kpis = []
+    for label, value in metrics:
+        style = "empty" if value is None else "digest" if label == "Weight SHA-256" else "metric"
+        display = "Not recorded" if value is None else escape(str(value))
+        if style == "digest":
+            display = f'<span class="fingerprint">{display}</span>'
+        kpis.append(f'<div><dt>{label}</dt><dd class="{style}">{display}</dd></div>')
 
     if not issues:
         diff_body = '<p class="note">Zero lost or missed fields recorded on this sample. Validate on an untouched holdout before moving traffic.</p>'
@@ -253,7 +296,7 @@ def render_replay_html(result, *, details=None, cost_params=None):
                     f"<td class='mono'>{escape(json.dumps(d.get('after', {}).get(f)))}</td></tr>"
                 )
             diff_body = (
-                "<div class='scroll'><table><thead><tr>"
+                "<div class='scroll'><table class='wide'><thead><tr>"
                 "<th>Case</th><th>Field</th><th>Status</th><th>Input excerpt</th>"
                 "<th>Approved</th><th>Hosted API</th><th>Local model</th>"
                 "</tr></thead><tbody>" + "".join(rows_html) + "</tbody></table></div>"
@@ -271,6 +314,12 @@ def render_replay_html(result, *, details=None, cost_params=None):
                 "<p class='note'>Raw input excerpts and field values are redacted by default. Re-run with <code>--include-values</code> if authorized to inspect side-by-side values.</p>"
             )
 
+    if result.get("provider") == "jsonl-diff":
+        context = "Saved JSONL files compared with approved answers. Each regression needs review, even when another field improves."
+    else:
+        context = (f"Target <code>{escape(str(result.get('target', 'local')))}</code> vs source "
+                   f"<code>{escape(str(result.get('source', 'before')))}</code> &middot; "
+                   f"Provider <code>{escape(str(result.get('provider', 'file-diff')))}</code>")
     unpinned_note = ""
     if result.get("unpinned_weights"):
         unpinned_note = (
@@ -283,13 +332,13 @@ def render_replay_html(result, *, details=None, cost_params=None):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Carryform Migration Readiness Report</title>
-<style>{_REPORT_CSS}</style>
+<title>Carryform Local Migration Readiness Report</title>
+<style>{_fonts()}{_REPORT_CSS}</style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <div class="brand">{_MARK_SVG}<span>Carryform Diff</span></div>
+    <div class="brand">{_MARK_SVG}<span>Carryform Local</span></div>
     <div class="meta">Offline Readiness Report / {escape(stamp)}</div>
   </header>
 
@@ -297,51 +346,28 @@ def render_replay_html(result, *, details=None, cost_params=None):
     <div>
       <span class="badge badge-{state}">{badge_text}</span>
       <h1>{escape(headline)}</h1>
-      <p>Target <code>{escape(str(result.get('target', 'local')))}</code> vs source <code>{escape(str(result.get('source', 'before')))}</code> &middot; Provider <code>{escape(str(result.get('provider', 'file-diff')))}</code></p>
+      <p>{context}</p>
     </div>
-    <div class="meta">Recipe {escape(str(result.get('recipe_id', 'file-only'))[:12])}</div>
+    <div class="meta">{"File comparison" if result.get("provider") == "jsonl-diff" else "Recipe " + escape(str(result.get("recipe_id", ""))[:12])}</div>
   </div>
   {unpinned_note}
 
-  <div class="grid">
-    <div class="card">
-      <div class="label">Field Accuracy (Before -> After)</div>
-      <div class="val">{_pct(result['before'], result['fields'])} -> {_pct(result['after'], result['fields'])}</div>
-      <div class="sub">{result['before']}/{result['fields']} -> {result['after']}/{result['fields']} fields</div>
-    </div>
-    <div class="card">
-      <div class="label">Exact-Case Match</div>
-      <div class="val">{result['exact_cases']} / {result['cases']}</div>
-      <div class="sub">{_pct(result['exact_cases'], result['cases'])} full-case parity</div>
-    </div>
-    <div class="card">
-      <div class="label">Latency (p50 / p95 / max)</div>
-      <div class="val">{stats['p50']} ms</div>
-      <div class="sub">p95 {stats['p95']} ms &middot; max {stats['max']} ms</div>
-    </div>
-    <div class="card">
-      <div class="label">Peak Process RAM</div>
-      <div class="val">{result.get('peak_mib', 0)} MiB</div>
-      <div class="sub">{escape(str(result.get('device', 'cpu')))} &middot; kv {escape(str(result.get('kv_type', 'f16')))}</div>
-    </div>
+  <div class="outcomes">
+    <span>Field match &nbsp; {result['before']}/{result['fields']} → {result['after']}/{result['fields']}</span>
+    <span>Exact cases &nbsp; {result['exact_cases']}/{result['cases']}</span>
+    {f"<span>p95 &nbsp; {stats['p95']} ms</span>" if result.get("observations") else ""}
   </div>
-
-  <div class="counts">
-    <span class="pill">KEPT: {c['kept']}</span>
-    <span class="pill">LOST: {c['lost']}</span>
-    <span class="pill">FIXED: {c['fixed']}</span>
-    <span class="pill">MISSED: {c['missed']}</span>
-  </div>
+  <dl>{"".join(kpis)}</dl>
 
   <section>
-    <h2>Lost and Missed Decisions</h2>
+    <h2>Field changes</h2>
     {diff_body}
   </section>
 
   {_cost_script_html(cost_params)}
 
   <footer>
-    <span>Carryform Diff &middot; Offline local verification (no external requests)</span>
+    <span>Carryform Local &middot; Offline local verification (no external requests)</span>
     <span>Development report only. Verify untouched holdout before production switch.</span>
   </footer>
 </div>
@@ -354,7 +380,7 @@ def render_optimize_markdown(result):
     best = result["preferred_trial"]
     headline = f"Development choice: trial {best}. Verify on a fresh sample." if best else "HOLD - no feasible trial"
     lines = [
-        "# Carryform Diff Trial Optimization Report",
+        "# Carryform Local Trial Optimization Report",
         "",
         f"**Gate verdict:** {headline}",
         "",
@@ -396,13 +422,13 @@ def render_optimize_html(result):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Carryform Trial Optimization Report</title>
-<style>{_REPORT_CSS}</style>
+<title>Carryform Local Trial Optimization Report</title>
+<style>{_fonts()}{_REPORT_CSS}</style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <div class="brand">{_MARK_SVG}<span>Carryform Diff</span></div>
+    <div class="brand">{_MARK_SVG}<span>Carryform Local</span></div>
     <div class="meta">Trial Screening Report / {escape(stamp)}</div>
   </header>
   <div class="verdict" data-state="{state}">
@@ -414,13 +440,13 @@ def render_optimize_html(result):
   </div>
   <section>
     <h2>Matched Trial Comparison</h2>
-    <div class="scroll"><table><thead><tr>
+    <div class="scroll"><table class="wide"><thead><tr>
       <th>Trial</th><th>Target</th><th>Accepted</th><th>Failure risk</th><th>Regression risk</th>
       <th>Max latency</th><th>Peak RAM</th><th>Cents / accepted</th><th>Status</th>
     </tr></thead><tbody>{"".join(rows)}</tbody></table></div>
   </section>
   <footer>
-    <span>Carryform Diff &middot; Offline local trial comparison</span>
+    <span>Carryform Local &middot; Offline local trial comparison</span>
     <span>Development selection only. Validate on fresh groups before production use.</span>
   </footer>
 </div>

@@ -1,5 +1,5 @@
 # Example GitHub Actions CI gate: block model, prompt, or quantization swaps when any approved decision regresses.
-# Copy into your repository under .github/workflows/carryform-gate.yml and point it at your private test artifacts.
+# Copy into your repository and provide authorized fixture files under evals/.
 name: Carryform Decision Gate
 
 on:
@@ -21,7 +21,17 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install carryform-diff (zero-dependency core)
+      - name: Exercise the example on a synthetic decision in the CLI repository
+        if: github.repository == 'wevo7526/carryform-diff'
+        run: |
+          python -m pip install --no-deps .
+          mkdir evals
+          echo '{"id":"review-1","fields":{"close":false}}' > evals/approved.jsonl
+          echo '{"id":"review-1","fields":{"close":true}}' > evals/baseline.jsonl
+          cp evals/approved.jsonl evals/candidate.jsonl
+
+      - name: Install Carryform Local in a consuming repository
+        if: github.repository != 'wevo7526/carryform-diff'
         run: python -m pip install --no-deps git+https://github.com/wevo7526/carryform-diff.git
 
       - name: Check recorded decisions for regressions (fails when lost > 0)
@@ -34,7 +44,7 @@ jobs:
             --md readiness.md
 
       - name: Upload offline HTML readiness report
-        if: always()
+        if: always() && github.repository == 'wevo7526/carryform-diff'
         uses: actions/upload-artifact@v4
         with:
           name: carryform-readiness-report
