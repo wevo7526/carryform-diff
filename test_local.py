@@ -54,6 +54,25 @@ class LocalWorkflow(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "offload"):
                 cpu.plan(self.key, 4096, 2, device="cuda", gpu_layers=0)
 
+    def test_zero_layer_auto_fit_records_cpu_and_reopens(self):
+        import carryform_local as local
+        import carryform_tool as tool
+        for gpu in ("metal", "cuda"):
+            with patch.object(cpu, "detect_device", return_value=dict(device=gpu, vram_mib=4096)):
+                profile = cpu.plan(self.key, 4096, 2, device="auto", gpu_layers=0)
+                self.assertEqual((profile["device"], profile["gpu_layers"]), ("cpu", 0))
+        with patch.object(cpu, "detect_device", return_value=dict(device="metal", vram_mib=4096)):
+            self.assertEqual(self.cli("fit", self.root, self.key, self.model, "--gpu-layers", 0)[0], 0)
+            authority = tool.authorize(self.root, "replay")
+            _, recipe, _, _ = local.reopen(self.root, authority)
+            self.assertEqual(recipe["device"], "cpu")
+            recipe["device"] = "metal"
+            (self.root / "local.json").write_text(json.dumps({"id":local.fingerprint(recipe), "recipe":recipe}))
+            local.reopen(self.root, authority)
+            self.assertEqual(cpu.Engine.call_args.args[1]["device_requested"], "cpu")
+            with self.assertRaisesRegex(ValueError, "offload"):
+                local.reopen(self.root, authority, device_override="metal")
+
     def test_compat_budgets(self):
         args = ("fit", self.root, self.key, "--backend", "openai-compat", "--endpoint",
                 "http://127.0.0.1:8000", "--model-name", "test")

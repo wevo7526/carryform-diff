@@ -496,6 +496,10 @@ def start_shadow_proxy(dest_dir, upstream, *, port=8787, owner="local-operator",
                 return self.send_error(400, "Invalid Content-Length")
             if length > 10 * 1024 * 1024:
                 return self.send_error(413, "Payload Too Large")
+            try:
+                tool.authorize(dest_dir, "map")
+            except (OSError, ValueError):
+                return self.send_error(403, "Capture permission unavailable")
             raw_body = self.rfile.read(length)
             if len(raw_body) != length:
                 return self.send_error(400, "Incomplete body")
@@ -529,11 +533,19 @@ def start_shadow_proxy(dest_dir, upstream, *, port=8787, owner="local-operator",
                     "request": req_json,
                     "response": resp_json,
                 }
-                tool.authorize(dest_dir, "map")
-                with capture_lock, capture_log.open("a", encoding="utf-8") as stream:
-                    stream.write(json.dumps(entry) + "\n")
             except (UnicodeError, ValueError):
-                pass
+                entry = None  # Forward non-JSON responses without storing their body.
+            with capture_lock:
+                try:
+                    tool.authorize(dest_dir, "map")
+                except (OSError, ValueError):
+                    return self.send_error(403, "Capture permission expired during request")
+                if entry is not None:
+                    try:
+                        with capture_log.open("a", encoding="utf-8") as stream:
+                            stream.write(json.dumps(entry) + "\n")
+                    except OSError:
+                        return self.send_error(507, "Capture log unavailable")
 
             self.send_response(status)
             self.send_header("Content-Type", content_type)

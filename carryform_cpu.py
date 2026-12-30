@@ -186,7 +186,7 @@ def resolve_device(requested="auto", target=None, gpu_layers=None):
         if detected["device"] != requested:
             raise ValueError(f"requested device {requested} is unavailable on this host")
         chosen = requested
-    if chosen == "cpu":
+    if chosen == "cpu" or gpu_layers == 0:
         return "cpu", 0, detected.get("accelerator")
     if gpu_layers is not None:
         return chosen, gpu_layers, detected.get("accelerator")
@@ -589,43 +589,77 @@ class Engine:
             self._gbnf_cache[key] = gbnf
         return LlamaGrammar.from_string(gbnf, verbose=False)
 
-    def complete(self, instruction, text, limit, grammar=None, cancelled=None, history=None):
-        from llama_cpp import LlamaGrammar, StoppingCriteriaList
+    def prime(self, instruction, examples=None):
+        """Prefill only the shared prefix. Sampling starts with the first actual request."""
+        tokens = self._prefix_tokens(instruction, examples=examples)
+        if tokens:
+            if len(tokens) >= self.context:
+                raise ValueError("system prompt exceeds the fitted context")
+            self.model.reset()
+            self.model.eval(tokens)
 
-        tokens = self.tokens(instruction, text, reserve=limit, history=history)
+    def _decode(self, tokens, *, cancelled=None, on_token=None, **options):
+        from llama_cpp import StoppingCriteriaList
 
-        def stop(_ids, _logits):
+        def stop(*_):
             return bool(cancelled and cancelled())
 
-        constraints = LlamaGrammar.from_string(grammar, verbose=False) if grammar else None
+        if stop():
+            raise RuntimeError("cancelled")
         response = self.model.create_completion(
-            prompt=tokens, grammar=constraints, temperature=0, seed=42,
+            prompt=tokens, stopping_criteria=StoppingCriteriaList([stop]),
+            stream=on_token is not None, **options,
+        )
+        if on_token is None:
+            self.completion_tokens = (response.get("usage") or {}).get("completion_tokens")
+            return response["choices"][0]
+        parts = []
+        finish = None
+        self.completion_tokens = 0
+        for chunk in response:
+            if stop():
+                raise RuntimeError("cancelled")
+            choice = chunk["choices"][0]
+            piece = choice["text"]
+            if piece:
+                parts.append(piece)
+                # A decoded UTF-8 fragment can span several sampled tokens. The KV
+                # position excludes the current sample, which has not been fed back yet.
+                self.completion_tokens = max(self.completion_tokens, self.model.n_tokens - len(tokens) + 1)
+                on_token(piece, self.completion_tokens)
+            finish = choice.get("finish_reason") or finish
+        if stop():
+            raise RuntimeError("cancelled")
+        return {"text": "".join(parts), "finish_reason": finish}
+
+    def complete(self, instruction, text, limit, grammar=None, cancelled=None, history=None, *, on_token=None):
+        from llama_cpp import LlamaGrammar
+        tokens = self.tokens(instruction, text, reserve=limit, history=history)
+        constraints = LlamaGrammar.from_string(grammar, verbose=False) if grammar else None
+        choice = self._decode(
+            tokens, grammar=constraints, temperature=0, seed=42, cancelled=cancelled, on_token=on_token,
             repeat_penalty=1.05, max_tokens=limit,
             stop=["<|endoftext|>", "<|end_of_text|>", "<|user|>", "<|im_end|>", "<|eot_id|>", "<end_of_turn>"],
-            stopping_criteria=StoppingCriteriaList([stop]),
         )
-        choice = response["choices"][0]
         if choice["finish_reason"] != "stop" or not choice["text"].strip():
             raise RuntimeError("incomplete response, shorten the request or split the task")
         return choice["text"].strip()
 
-    def generate(self, tokens, schema, *, temperature=0.0, seed=42, max_tokens=None):
+    def generate(self, tokens, schema, *, temperature=0.0, seed=42, max_tokens=None,
+                 on_token=None, cancelled=None):
         limit = self.max_output_tokens if max_tokens is None else max_tokens
         start = perf_counter()
         try:
-            grammar = self._grammar_for(schema)
-            # Do NOT call self.model.reset(): llama.cpp automatically computes the
-            # longest matching token prefix and preserves the shared system+examples KV cache.
-            result = self.model.create_completion(
-                prompt=tokens, grammar=grammar, temperature=temperature, seed=seed,
-                max_tokens=limit, repeat_penalty=1.0,
+            choice = self._decode(
+                tokens, grammar=self._grammar_for(schema), temperature=temperature, seed=seed,
+                max_tokens=limit, repeat_penalty=1.0, on_token=on_token, cancelled=cancelled,
             )
-            self.completion_tokens = (result.get("usage") or {}).get("completion_tokens")
-            choice = result["choices"][0]
             if choice["finish_reason"] != "stop":
                 raise RuntimeError("incomplete generation")
             return choice["text"], round(1000 * (perf_counter() - start))
         except Exception as exc:
+            if cancelled and cancelled():
+                raise RuntimeError("cancelled") from exc
             raise RuntimeError("local generation failed or exceeded its limit") from exc
 
     def close(self):
@@ -720,7 +754,13 @@ class OpenAICompatEngine:
             },
         }
         body = self._post(payload)
-        self.completion_tokens = (body.get("usage") or {}).get("completion_tokens")
+        self.completion_tokens = None
+        if not isinstance(body, dict):
+            raise RuntimeError("malformed local server response")
+        usage = body.get("usage")
+        count = usage.get("completion_tokens") if isinstance(usage, dict) else None
+        if type(count) is int and count >= 0:
+            self.completion_tokens = count
         try:
             choice = body["choices"][0]
             content = choice["message"]["content"]

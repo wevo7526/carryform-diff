@@ -196,6 +196,43 @@ class ExtendedFeatures(unittest.TestCase):
         self.assertEqual(json.loads(raw), {"allow": True})
         self.assertGreaterEqual(elapsed, 0)
 
+    def test_incremental_generation_and_cancellation(self):
+        from types import SimpleNamespace
+        runtime = SimpleNamespace(StoppingCriteriaList=list)
+        engine = cpu.Engine.__new__(cpu.Engine)
+        engine.model = SimpleNamespace(n_tokens=4)
+        received = []
+
+        def chunks(**kwargs):
+            self.assertTrue(kwargs["stream"])
+            yield {"choices":[{"text":"one"}]}
+            self.assertEqual(received, [("one", 1)])
+            engine.model.n_tokens = 6
+            yield {"choices":[{"text":" two", "finish_reason":"stop"}]}
+
+        engine.model.create_completion = chunks
+        with patch.dict("sys.modules", {"llama_cpp":runtime}):
+            options = dict(on_token=lambda s, n: received.append((s, n)))
+            self.assertEqual(engine._decode([1]*4, **options)["text"], "one two")
+            self.assertEqual(received[-1], (" two", 3))
+            received.clear()
+            engine.model.n_tokens = 4
+            with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                engine._decode([1]*4, cancelled=lambda: bool(received), **options)
+            self.assertEqual(received, [("one", 1)])
+
+    def test_malformed_compat_usage(self):
+        engine = cpu.OpenAICompatEngine("http://127.0.0.1:8000", "test", {})
+        with patch.object(engine, "_post") as post:
+            for body in (None, [], "bad", {}):
+                post.return_value = body
+                with self.assertRaisesRegex(RuntimeError, "malformed"):
+                    engine.generate([], {})
+            for usage in ([], "bad", {"completion_tokens": -1}, {"completion_tokens": True}, {"completion_tokens": 7}):
+                post.return_value = {"choices":[{"message":{"content":"{}"}}], "usage":usage}
+                self.assertEqual(engine.generate([], {})[0], "{}")
+                self.assertEqual(engine.completion_tokens, 7 if usage == {"completion_tokens": 7} else None)
+
     def test_compat_error_does_not_retry_in_a_different_mode(self):
         engine = cpu.OpenAICompatEngine("http://127.0.0.1:8000", "test", {})
         with patch.object(engine, "_post", side_effect=RuntimeError("unavailable")) as post:
@@ -291,6 +328,7 @@ class ExtendedFeatures(unittest.TestCase):
             md_body = md_out.read_text(encoding="utf-8")
             self.assertIn("#084732", html_body)
             self.assertIn("@media print", html_body)
+            self.assertIn(".worksheet:not(:has(input:not(:placeholder-shown)))", html_body)
             self.assertIn("Carryform Local", html_body)
             self.assertIn("Carryform Local", md_body)
             self.assertIn("Weight SHA-256", html_body)
@@ -443,6 +481,13 @@ class ExtendedFeatures(unittest.TestCase):
         self.assertTrue(all(row["path"] == "/v1/messages" for row in data))
         self.assertEqual(len({row["id"] for row in data}), 24)
         self.assertEqual(sorted(row["request"]["index"] for row in data), list(range(24)))
+        with patch.object(tool, "authorize", side_effect=[{}, ValueError("expired")]):
+            self.assertEqual(post("/v1/messages", b"{}"), 403)
+        (cap_dir / "authority.json").write_text("{}")
+        with patch.object(ingest, "urlopen") as upstream:
+            self.assertEqual(post("/v1/messages", b"{}"), 403)
+            upstream.assert_not_called()
+        self.assertEqual(len((cap_dir / "captured.jsonl").read_text().splitlines()), len(lines))
 
 
 if __name__ == "__main__":

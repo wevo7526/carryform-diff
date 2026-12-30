@@ -109,6 +109,18 @@ input{width:100%;display:block;border:1px solid var(--rule);border-radius:4px;pa
 input:focus-visible{outline:2px solid #146548}
 .calc-out{grid-column:1/-1;background:#061F18;color:white;border-radius:5px;padding:16px}
 footer{margin-top:36px;padding-top:18px;border-top:1px solid var(--rule)}
+@media screen{
+  dl{border:1px solid var(--ink);border-radius:6px;overflow:hidden;background:#061F18;color:white}
+  dl dt,dl dd.empty{color:#BCD8C9}
+  dl div{--rule:#345549}
+  dl div:nth-child(2) dd{color:#9DE9BE}
+  dl div:nth-child(3) dd{color:#FFD2AF}
+  .scroll{border:1px solid var(--rule);border-radius:5px}
+  tbody tr:last-child td{border-bottom:0}
+  tbody tr:hover{background:#F7FBF9}
+  td+td,th+th{border-left:1px solid var(--rule)}
+  td .badge{font-size:11px}
+}
 @media screen and (max-width:970px){
   dl{grid-template-columns:repeat(4,minmax(0,1fr))}
   dl div:nth-child(n+5){border-top:1px solid var(--rule)}
@@ -120,7 +132,7 @@ footer{margin-top:36px;padding-top:18px;border-top:1px solid var(--rule)}
   .verdict{padding:20px 16px}.outcomes{gap:5px;margin:16px 0;font-size:12px;flex-direction:column;align-items:start}
   dl div{padding:14px 8px}dt{font-size:10px}dd{font-size:22px}
   dl div:nth-child(n+5){grid-column:span 2}dl div:last-child{grid-column:1/-1;border-left:0}
-  .calc{grid-template-columns:1fr}td,th{padding:10px 7px;font-size:12px}
+  dd.empty{font-size:12px}.calc{grid-template-columns:1fr}td,th{padding:10px 7px;font-size:12px}
   table.wide{min-width:800px}section{margin-top:26px}h2{font-size:22px}
 }
 @page{size:auto;margin:14mm}
@@ -134,8 +146,14 @@ footer{margin-top:36px;padding-top:18px;border-top:1px solid var(--rule)}
   section,footer{margin-top:16pt}
   .scroll{overflow:visible}table{table-layout:fixed}thead{display:table-header-group}
   td,th{padding:5pt;font-size:8pt}td .badge{font-size:7pt;padding:2pt}
-  .verdict,dl,tr,footer,.calc{break-inside:avoid}
-  .note,footer,.calc{font-size:8pt}.worksheet:has(input:placeholder-shown){display:none}
+  .verdict,dl,tr,footer,.worksheet{break-inside:avoid}
+  .outcomes,.note{orphans:2;widows:2}
+  .calc-out{padding:6pt;color:var(--ink);background:var(--mist)}
+  .worksheet .note{margin:6pt 0}
+  .wide th,.wide td{padding:4pt;font-size:7pt}
+  td,th,dt{overflow-wrap:anywhere}
+  .note,footer,.calc{font-size:8pt}.worksheet:not(:has(input:not(:placeholder-shown))){display:none}
+  input::placeholder{color:transparent}
   input{border:0;padding:0}.fingerprint{font-size:6pt}
 }
 """

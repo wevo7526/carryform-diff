@@ -327,6 +327,10 @@ def reopen(root, authority, load=True, *, device_override=None, gpu_layers_overr
                 None, recipe, backend=backend, endpoint=recipe["endpoint"], model_name=recipe["model_name"]
             )
         device = device_override if device_override is not None else recipe.get("device", "auto")
+        # Earlier auto fits could record a detected GPU despite running with zero layers.
+        # Explicit GPU fits already reject zero layers. Keep explicit overrides strict.
+        if device_override is None and recipe.get("gpu_layers") == 0 and device in ("cuda", "metal"):
+            device = "cpu"
         gpu_layers = gpu_layers_override if gpu_layers_override is not None else recipe.get("gpu_layers")
         profile = cpu.plan(
             key, *cpu.host(), recipe["budget_mib"], recipe["context"], recipe["threads"],
@@ -344,7 +348,8 @@ def reopen(root, authority, load=True, *, device_override=None, gpu_layers_overr
         raise ValueError("malformed local.json") from exc
 
 
-def infer(engine, task, instruction, text, temperature, seed, *, history=None, examples=None, max_tokens=None):
+def infer(engine, task, instruction, text, temperature, seed, *, history=None, examples=None, max_tokens=None,
+          on_token=None, cancelled=None):
     tool.check(tool.is_text(text), "expected nonempty plain input")
     tok_kwargs = {}
     if history is not None:
@@ -353,6 +358,8 @@ def infer(engine, task, instruction, text, temperature, seed, *, history=None, e
         tok_kwargs["examples"] = examples
     tokens = engine.tokens(instruction, text, **tok_kwargs)
     gen_kwargs = {"temperature": temperature, "seed": seed}
+    if on_token is not None or cancelled is not None:
+        gen_kwargs.update(on_token=on_token, cancelled=cancelled)
     if max_tokens is not None and max_tokens != cpu.OUTPUT_TOKENS:
         gen_kwargs["max_tokens"] = max_tokens
     raw, elapsed = engine.generate(tokens, tool.output_schema(task, text), **gen_kwargs)
