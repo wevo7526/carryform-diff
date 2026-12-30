@@ -1,60 +1,125 @@
-"""Compile one hosted tool definition into a reusable offline CPU recipe."""
+"""Compile one hosted tool definition into a reusable offline local recipe."""
 import argparse
 import hashlib
 import json
 import os
-import secrets
 from pathlib import Path
+import secrets
 import sys
 from time import perf_counter
 
 import carryform_cpu as cpu
-import carryform_tool as tool
-import carryform_sources as sources
-import carryform_trials as trials
-from carryform_starters import STARTERS
 from carryform_diff import VERSION, compare
+import carryform_ingest as ingest
+import carryform_report as reporter
+import carryform_sources as sources
+from carryform_starters import STARTERS
+import carryform_tool as tool
+import carryform_trials as trials
 
 
 def arguments(argv):
     parser = argparse.ArgumentParser(prog="carryform-diff", description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+
     init = commands.add_parser("init", help="create an isolated fictional workflow")
     init.add_argument("root", type=Path)
     sample = init.add_mutually_exclusive_group()
     sample.add_argument("--blank", action="store_true", help="only create an empty authority record")
     sample.add_argument("--workflow", choices=["incident", *STARTERS], default="incident")
+
+    imp = commands.add_parser("import", help="ingest saved Anthropic/OpenAI/LiteLLM/Helicone/Langfuse logs")
+    imp.add_argument("source", type=Path, help="saved JSONL export or directory of request/response JSON files")
+    imp.add_argument("root", type=Path, help="new workflow directory")
+    imp.add_argument("--owner", required=True, help="authorized data owner")
+    imp.add_argument("--retain-days", type=int, default=30, help="retention window in days (default 30)")
+    imp.add_argument("--provider", choices=sources.PROVIDERS, help="override auto-detected provider")
+
+    rev = commands.add_parser("review", help="interactively approve, edit or skip imported cases")
+    rev.add_argument("root", type=Path, help="workflow directory")
+    rev.add_argument("--provider", choices=sources.PROVIDERS, default="anthropic")
+    rev.add_argument("--save-examples", action="store_true", help="save approved rows into examples.jsonl")
+
+    proxy = commands.add_parser("proxy", help="run a localhost-only (127.0.0.1) shadow-capture proxy")
+    proxy.add_argument("root", type=Path, help="directory for scrubbed captured.jsonl")
+    proxy.add_argument("--upstream", default="https://api.anthropic.com", help="upstream provider base URL")
+    proxy.add_argument("--port", type=int, default=8787)
+    proxy.add_argument("--owner", default="local-operator")
+    proxy.add_argument("--retain-days", type=int, default=30)
+
     mapping = commands.add_parser("map", help="inspect the local mapping of a saved API request")
     mapping.add_argument("--cases", action="store_true", help="also validate paired records and approvals")
-    plan = commands.add_parser("plan", help="estimate a CPU fit before downloading")
-    fetch = commands.add_parser("fetch", help="download and check one Ai2 GGUF (online)")
-    fit = commands.add_parser("fit", help="pin a CPU profile, tool and optional examples")
+
+    plan = commands.add_parser("plan", help="estimate a local hardware fit before downloading")
+    fetch = commands.add_parser("fetch", help="download and check one pinned GGUF (online)")
+    fit = commands.add_parser("fit", help="pin a local profile, tool and optional examples")
+
     replay = commands.add_parser("replay", help="compare saved hosted responses with local calls")
     replay.add_argument("--save", action="store_true", help="save a private replay.json for comparison")
+    replay.add_argument("--html", type=Path, help="write a standalone offline HTML readiness report")
+    replay.add_argument("--md", type=Path, help="write a Markdown readiness report")
+    replay.add_argument("--include-values", action="store_true", help="include input/answer excerpts in HTML/MD report")
+    replay.add_argument("--monthly-calls", type=int, help="optional monthly call volume for cost worksheet")
+    replay.add_argument("--api-cost-per-1k", type=float, help="optional hosted API cost per 1,000 calls (USD)")
+    replay.add_argument("--local-monthly-cost", type=float, help="optional allocated local hardware/ops cost per month (USD)")
+
     optimize = commands.add_parser("optimize", help="screen matched development trials against hard limits")
     optimize.add_argument("--trial", nargs=2, action="append", required=True, metavar=("ROOT", "COST_CENTS"))
     for option in ("max-failure", "max-regression", "max-ms", "max-peak-mib"):
         optimize.add_argument("--" + option, type=float, required=True)
+    optimize.add_argument("--html", type=Path, help="write a standalone offline HTML trial report")
+    optimize.add_argument("--md", type=Path, help="write a Markdown trial report")
+
     run = commands.add_parser("run", help="propose one local tool call from new text")
-    for cmd in (mapping, fit, replay, run):
+    handoff = commands.add_parser("handoff", help="verify the installation and write a portable metadata receipt")
+
+    bundle = commands.add_parser("export-bundle", help="package workflow files into a carryform.diff-bundle/1 archive")
+    bundle.add_argument("root", type=Path, help="workflow directory")
+    bundle.add_argument("-o", "--output", type=Path, required=True, help="output .tar.gz path")
+    bundle.add_argument("--sign-key", type=Path, help="optional Ed25519 private key (PEM or 32-byte seed)")
+    bundle.add_argument("--generate-key", type=Path, help="generate a new Ed25519 key pair at this path and sign with it")
+
+    bench = commands.add_parser("bench", help="measure comparator speed and memory locally")
+    bench.add_argument("--cases", type=int, default=5000, help="synthetic cases to benchmark (default 5000)")
+    bench.add_argument("--fields", type=int, default=8, help="fields per case (default 8)")
+
+    for cmd in (mapping, fit, replay, run, handoff):
         cmd.add_argument("root", type=Path, help="workflow directory")
     for cmd in (mapping, fit):
         cmd.add_argument("--provider", choices=sources.PROVIDERS, default="anthropic")
+
     plan.add_argument("target", nargs="?", choices=cpu.TARGETS,
-                      help="omit to check every pinned model against the same RAM snapshot")
-    for cmd in (fetch, fit):
-        cmd.add_argument("target", choices=cpu.TARGETS)
-    for cmd in (fetch, fit):
-        cmd.add_argument("model", type=Path, help="local GGUF path")
+                      help="omit to check every catalog model against the same RAM snapshot")
+    fetch.add_argument("target", choices=cpu.TARGETS)
+    fetch.add_argument("model", type=Path, help="local GGUF path")
+    fit.add_argument("target", choices=cpu.TARGETS)
+    fit.add_argument("model", type=Path, nargs="?", help="local GGUF path (required for llama-cpp backend)")
+
     for cmd in (plan, fit):
         cmd.add_argument("--budget-mib", type=int, help="cap the estimated process memory")
         cmd.add_argument("--context", type=int, choices=(512, 1024, 2048, 4096))
         cmd.add_argument("--threads", type=int)
+        cmd.add_argument("--kv-type", choices=cpu.KV_TYPES, default="q8",
+                         help="KV cache precision: q8 (50%% less KV RAM, default), q4, or f16")
+        cmd.add_argument("--max-output-tokens", type=int, default=cpu.OUTPUT_TOKENS,
+                         help=f"reserved output tokens per call (default {cpu.OUTPUT_TOKENS})")
+    for cmd in (plan, fit, replay, run):
+        cmd.add_argument("--device", choices=cpu.DEVICES, default="auto",
+                         help="execution device: auto, cpu, metal, or cuda")
+        cmd.add_argument("--gpu-layers", type=int, help="GPU layers to offload (-1 for all, 0 for CPU)")
+
+    fit.add_argument("--backend", choices=cpu.BACKENDS, default="llama-cpp",
+                     help="runtime backend: llama-cpp (SHA-256 pinned GGUF) or openai-compat (loopback server)")
+    fit.add_argument("--endpoint", help="loopback URL for --backend openai-compat (e.g. http://127.0.0.1:11434)")
+    fit.add_argument("--model-name", help="model identifier on the loopback openai-compat server")
     fit.add_argument("--examples", action="store_true", help="embed approved examples.jsonl in local.json")
+    fit.add_argument("--example-format", choices=("auto", "system", "chat"), default="auto",
+                     help="how to place few-shot examples (auto uses chat turns for Granite/Llama/ChatML)")
     fit.add_argument("--temperature", type=float, default=0, help="0 for greedy or up to 2 for sampling")
     fit.add_argument("--cite", metavar="FIELD", help="require one evidence line unless FIELD is unknown")
     run.add_argument("input", type=Path, help="UTF-8 text file, or - for stdin")
-    for cmd in (init, mapping, plan, fetch, fit, replay, optimize, run):
+
+    for cmd in (init, imp, rev, mapping, plan, fetch, fit, replay, optimize, run, handoff, bundle, bench):
         cmd.add_argument("--json", action="store_true", help="emit machine-readable output")
     return parser.parse_args(argv)
 
@@ -71,33 +136,67 @@ def local_path(path):
 
 
 def settings(args):
-    return cpu.plan(args.target, *cpu.host(), args.budget_mib, args.context, args.threads)
+    return cpu.plan(
+        args.target,
+        *cpu.host(),
+        args.budget_mib,
+        args.context,
+        args.threads,
+        device=getattr(args, "device", "auto"),
+        gpu_layers=getattr(args, "gpu_layers", None),
+        kv_type=getattr(args, "kv_type", "f16"),
+        max_output_tokens=getattr(args, "max_output_tokens", cpu.OUTPUT_TOKENS),
+    )
 
 
-def open_engine(path, profile):
+def open_engine(path, profile, *, backend="llama-cpp", endpoint=None, model_name=None, device_requested="auto"):
+    if backend == "openai-compat":
+        return cpu.OpenAICompatEngine(endpoint, model_name, profile)
     if not profile["fits"]:
+        if not profile.get("verified_hash", True):
+            raise ValueError(f"{profile['target']} has no verified SHA-256 hash; use a verified target or --backend openai-compat")
         raise ValueError(f"need an estimated {profile['estimated_mib']} MiB, "
                          f"have {profile['usable_mib']} MiB after reserve and cap")
     cpu.verify(local_path(path), cpu.TARGETS[profile["target"]])
-    return cpu.Engine(path, profile)
+    return cpu.Engine(path, {**profile, "device_requested": device_requested})
 
 
 def request_task(args):
     request = tool.parse((args.root / "request.json").read_text(encoding="utf-8-sig"))
-    return sources.read_request(args.provider, request)
+    return sources.read_request_turns(args.provider, request)
 
 
 def mapping(args):
-    task, text = request_task(args)
-    definition = task["tool"]
-    report = {"provider": args.provider, "tool": definition["name"],
-              "fields": list(definition["input_schema"]["properties"]),
-              "input_chars": len(text), "has_system": bool(task["system"]), "cases": None}
+    task, text, turns = request_task(args)
+    tools = tool.contract_tools(task)
+    report = {
+        "provider": args.provider,
+        "tool": tools[0]["name"] if len(tools) == 1 else [t["name"] for t in tools],
+        "tools_count": len(tools),
+        "fields": list(tools[0]["input_schema"]["properties"]) if len(tools) == 1 else ["tool", "arguments"],
+        "input_chars": len(text),
+        "turns": len(turns),
+        "has_system": bool(task["system"]),
+        "cases": None,
+    }
     if args.cases:
         tool.authorize(args.root, "replay")
         source, cases = tool.read_cases(args.root, task, set(), args.provider)
         report.update(source=source, cases=len(cases), groups=len({c[3] for c in cases.values()}))
     return report
+
+
+def _resolve_example_format(requested, target_key):
+    if requested != "auto":
+        return requested
+    template = cpu.TARGETS[target_key].template
+    return "chat" if template in ("granite", "chatml", "llama3", "gemma", "mistral") else "system"
+
+
+def _prompt_and_examples(task, examples, example_format):
+    if example_format == "chat" and examples:
+        return tool.prompt(task, []), examples
+    return tool.prompt(task, examples), None
 
 
 def fit(args, authority):
@@ -106,7 +205,7 @@ def fit(args, authority):
     output = root / "local.json"
     if output.exists():
         raise ValueError("local.json exists, fit in a fresh workflow directory")
-    task, text = request_task(args)
+    task, text, turns = request_task(args)
     if args.cite is not None:
         tool.check(args.cite, "select a field to cite")
         task["cite"] = args.cite
@@ -116,62 +215,146 @@ def fit(args, authority):
         tool.authorize(root, "embed")
         with (root / "examples.jsonl").open(encoding="utf-8-sig") as stream:
             for row in stream:
+                if not row.strip():
+                    continue
                 examples.append(tool.parse(row))
                 tool.check(len(examples) <= 8, "use at most eight examples")
         tool.check(examples, "expected at least one approved example")
         tool.validate_examples(examples, task)
-    profile = settings(args)
-    engine = open_engine(args.model, profile)
-    count = len(engine.tokens(tool.prompt(task, examples), text))
-    recipe = {
-        "version": VERSION, "runtime": cpu.RUNTIME, "target": args.target, "provider": args.provider,
-        "sha256": cpu.TARGETS[args.target].sha256,
-        "model": Path(os.path.relpath(args.model, root)).as_posix(),
-        "context": profile["context"], "threads": profile["threads"],
-        "budget_mib": args.budget_mib, "contract": task, "examples": examples,
-        "temperature": args.temperature,
-        "authority_sha256": fingerprint(authority),
-    }
+
+    example_format = _resolve_example_format(args.example_format, args.target)
+    instruction, chat_examples = _prompt_and_examples(task, examples, example_format)
+    backend = args.backend
+    if backend == "openai-compat":
+        tool.check(bool(args.endpoint) and bool(args.model_name),
+                   "openai-compat backend requires --endpoint and --model-name")
+        profile = {
+            "target": args.target,
+            "context": args.context or 2048,
+            "threads": args.threads or 4,
+            "kv_type": args.kv_type,
+            "device": "local-server",
+            "gpu_layers": 0,
+            "max_output_tokens": args.max_output_tokens,
+            "weights_mib": 0,
+            "kv_mib": 0,
+            "runtime_allowance_mib": 0,
+            "estimated_mib": 0,
+            "usable_mib": 0,
+            "fits": True,
+        }
+        engine = open_engine(None, profile, backend=backend, endpoint=args.endpoint, model_name=args.model_name)
+        count = len(json.dumps(engine.tokens(instruction, text, history=turns if len(turns) > 1 else None, examples=chat_examples))) // 4
+        recipe = {
+            "version": VERSION, "runtime": engine.runtime_version, "backend": backend,
+            "endpoint": engine.endpoint, "model_name": engine.model_name, "unpinned_weights": True,
+            "target": args.target, "provider": args.provider, "sha256": "",
+            "context": profile["context"], "threads": profile["threads"],
+            "device": "local-server", "gpu_layers": 0, "kv_type": args.kv_type,
+            "max_output_tokens": args.max_output_tokens, "example_format": example_format,
+            "budget_mib": args.budget_mib, "contract": task, "examples": examples,
+            "temperature": args.temperature, "authority_sha256": fingerprint(authority),
+        }
+    else:
+        tool.check(args.model is not None, "provide a local GGUF path for the llama-cpp backend")
+        profile = settings(args)
+        engine = open_engine(args.model, profile, device_requested=args.device)
+        count = len(engine.tokens(
+            instruction, text,
+            reserve=args.max_output_tokens,
+            history=turns if len(turns) > 1 else None,
+            examples=chat_examples,
+        ))
+        runtime_ver = getattr(engine, "runtime_version", cpu.RUNTIME)
+        if not isinstance(runtime_ver, str):
+            runtime_ver = cpu.RUNTIME
+        device_val = getattr(engine, "device", profile["device"])
+        if not isinstance(device_val, str):
+            device_val = profile["device"]
+        gpu_layers_val = getattr(engine, "gpu_layers", profile["gpu_layers"])
+        if type(gpu_layers_val) is not int:
+            gpu_layers_val = profile["gpu_layers"]
+        recipe = {
+            "version": VERSION, "runtime": runtime_ver, "backend": "llama-cpp",
+            "target": args.target, "provider": args.provider,
+            "sha256": cpu.TARGETS[args.target].sha256,
+            "model": Path(os.path.relpath(args.model, root)).as_posix(),
+            "context": profile["context"], "threads": profile["threads"],
+            "device": device_val, "gpu_layers": gpu_layers_val,
+            "kv_type": profile["kv_type"], "max_output_tokens": args.max_output_tokens,
+            "example_format": example_format,
+            "budget_mib": args.budget_mib, "contract": task, "examples": examples,
+            "temperature": args.temperature, "authority_sha256": fingerprint(authority),
+        }
     identity = fingerprint(recipe)
     with output.open("x", encoding="utf-8") as stream:
         json.dump({"recipe": recipe, "id": identity}, stream, indent=2)
         stream.write("\n")
-    return {**profile, "status": "fitted", "recipe_id": identity, "examples": len(examples),
-            "request_tokens": count, "reserved_output_tokens": cpu.OUTPUT_TOKENS,
-            "load_ms": engine.load_ms, "peak_mib": cpu.peak_mib()}
+    return {
+        **profile, "status": "fitted", "recipe_id": identity, "examples": len(examples),
+        "example_format": example_format, "backend": backend,
+        "unpinned_weights": backend == "openai-compat",
+        "request_tokens": count, "reserved_output_tokens": args.max_output_tokens,
+        "load_ms": engine.load_ms, "peak_mib": cpu.peak_mib(),
+    }
 
 
-def reopen(root, authority, load=True):
+def reopen(root, authority, load=True, *, device_override=None, gpu_layers_override=None):
     doc = tool.parse((root / "local.json").read_text(encoding="utf-8-sig"))
     try:
         recipe = doc["recipe"]
         key = recipe["target"]
+        backend = recipe.get("backend", "llama-cpp")
+        runtime_ok = (backend == "openai-compat" and recipe["runtime"] == "openai-compat") or cpu.runtime_compatible(recipe["runtime"])
+        sha_ok = backend == "openai-compat" or recipe["sha256"] == cpu.TARGETS[key].sha256
         if (doc["id"] != fingerprint(recipe) or recipe["version"] != VERSION
-                or recipe["runtime"] != cpu.RUNTIME or recipe["sha256"] != cpu.TARGETS[key].sha256
+                or not runtime_ok or not sha_ok
                 or recipe["authority_sha256"] != fingerprint(authority)):
             raise ValueError("recipe, authority or runtime changed, review and fit again")
-        tool.validate_tool(recipe["contract"]["tool"])
+        tool.validate_tools(tool.contract_tools(recipe["contract"]))
         excluded = tool.validate_examples(recipe["examples"], recipe["contract"])
         if excluded:
             tool.authorize(root, "embed")
         if not load:
             return doc["id"], recipe, excluded, None
-        profile = cpu.plan(key, *cpu.host(), recipe["budget_mib"], recipe["context"], recipe["threads"])
+        if backend == "openai-compat":
+            return doc["id"], recipe, excluded, open_engine(
+                None, recipe, backend=backend, endpoint=recipe["endpoint"], model_name=recipe["model_name"]
+            )
+        device = device_override if device_override is not None else recipe.get("device", "auto")
+        gpu_layers = gpu_layers_override if gpu_layers_override is not None else recipe.get("gpu_layers")
+        profile = cpu.plan(
+            key, *cpu.host(), recipe["budget_mib"], recipe["context"], recipe["threads"],
+            device=device, gpu_layers=gpu_layers,
+            kv_type=recipe.get("kv_type", "f16"),
+            max_output_tokens=recipe.get("max_output_tokens", cpu.OUTPUT_TOKENS),
+        )
         model = local_path(Path(recipe["model"]))
         if model.is_absolute() or model.drive:
             raise ValueError("expected relative GGUF path")
-        return doc["id"], recipe, excluded, open_engine(root / model, profile)
+        return doc["id"], recipe, excluded, open_engine(
+            root / model, profile, device_requested=device_override or "auto"
+        )
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("malformed local.json") from exc
 
 
-def infer(engine, task, instruction, text, temperature, seed):
+def infer(engine, task, instruction, text, temperature, seed, *, history=None, examples=None, max_tokens=None):
     tool.check(tool.is_text(text), "expected nonempty plain input")
-    tokens = engine.tokens(instruction, text)
-    raw, elapsed = engine.generate(tokens, tool.output_schema(task, text), temperature=temperature, seed=seed)
+    tok_kwargs = {}
+    if history is not None:
+        tok_kwargs["history"] = history
+    if examples is not None:
+        tok_kwargs["examples"] = examples
+    tokens = engine.tokens(instruction, text, **tok_kwargs)
+    gen_kwargs = {"temperature": temperature, "seed": seed}
+    if max_tokens is not None and max_tokens != cpu.OUTPUT_TOKENS:
+        gen_kwargs["max_tokens"] = max_tokens
+    raw, elapsed = engine.generate(tokens, tool.output_schema(task, text), **gen_kwargs)
     try:
         fields = tool.parse(raw)
-        tool.validate_fields(fields, task["tool"], text, task.get("cite"))
+        target = task if tool.is_multi_tool(task) else task["tool"]
+        tool.validate_fields(fields, target, text, task.get("cite"))
     except ValueError as exc:
         raise RuntimeError(f"invalid local output ({exc})") from exc
     return fields, elapsed
@@ -181,7 +364,9 @@ def workload(root, recipe, excluded):
     provider = recipe.get("provider", "anthropic")
     task = recipe["contract"]
     source, cases = tool.read_cases(root, task, excluded, provider)
-    return source, cases, fingerprint([provider, source, task, cases])
+    # Strip optional turns tuple from fingerprint input so single-turn workload IDs match v0.2 exactly
+    norm = {uid: row[:4] for uid, row in cases.items()}
+    return source, cases, fingerprint([provider, source, task, norm])
 
 
 def saved_trial(root):
@@ -210,12 +395,84 @@ def saved_trial(root):
         raise ValueError("invalid replay file") from exc
 
 
+def manifest(root, verify=True):
+    """A reference to the fitted recipe. No material or access grant is exported."""
+    authority = tool.authorize(root, "run")
+    identity, recipe, _, _ = reopen(root, authority, load=False)
+    if recipe.get("backend", "llama-cpp") == "llama-cpp":
+        path = local_path(Path(recipe["model"]))
+        tool.check(not path.drive and not path.is_absolute(), "expected a relative GGUF path")
+        if verify:
+            cpu.verify(root / path, cpu.TARGETS[recipe["target"]])
+    return {
+        "format": "carryform.handoff/1", "recipe_id": identity,
+        "target": recipe["target"], "sha256": recipe["sha256"],
+        "runtime": recipe["runtime"], "context": recipe["context"], "threads": recipe["threads"],
+        "retain_until": authority["retain_until"], "production_approved": False,
+    }
+
+
+def _run_bench(cases_count, fields_count):
+    import tracemalloc
+    approved = {f"c-{i:06d}": {f"f{j}": f"val_{(i + j) % 7}" if j % 2 else (i % 2 == 0) for j in range(fields_count)}
+                for i in range(cases_count)}
+    before = {k: dict(v) for k, v in approved.items()}
+    after = {k: dict(v) for k, v in approved.items()}
+    for i in range(0, cases_count, 50):
+        after[f"c-{i:06d}"]["f0"] = not after[f"c-{i:06d}"]["f0"]
+    tracemalloc.start()
+    t0 = perf_counter()
+    res = compare(approved, before, after)
+    elapsed_ms = round((perf_counter() - t0) * 1000, 2)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    total_fields = cases_count * fields_count
+    rate = round(total_fields / max(elapsed_ms / 1000.0, 1e-6))
+    return {
+        "cases": cases_count,
+        "fields_per_case": fields_count,
+        "total_fields": total_fields,
+        "elapsed_ms": elapsed_ms,
+        "fields_per_sec": rate,
+        "traced_peak_mib": round(peak / cpu.MIB, 2),
+        "lost": res["counts"]["lost"],
+    }
+
+
 def execute(args):
     for value in vars(args).values():
         if isinstance(value, Path):
             local_path(value)
     if args.action == "init":
         return tool.initialize(args.root, args.blank, args.workflow), 0
+    if args.action == "bench":
+        return _run_bench(args.cases, args.fields), 0
+    if args.action == "import":
+        return ingest.import_logs(
+            args.source, args.root,
+            owner=args.owner, retain_days=args.retain_days, provider_override=args.provider,
+        ), 0
+    if args.action == "review":
+        return ingest.review_cases(args.root, save_examples=args.save_examples, provider=args.provider), 0
+    if args.action == "proxy":
+        server = ingest.start_shadow_proxy(
+            args.root, args.upstream, port=args.port, owner=args.owner, retain_days=args.retain_days
+        )
+        print(f"Carryform shadow proxy listening on http://127.0.0.1:{args.port} -> {args.upstream}", flush=True)
+        print(f"Scrubbed logs written to {args.root / 'captured.jsonl'}. Press Ctrl+C to stop.", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
+        return {"status": "stopped"}, 0
+    if args.action == "export-bundle":
+        key_path = args.sign_key
+        if args.generate_key:
+            ingest.generate_signing_key(args.generate_key)
+            key_path = args.generate_key
+        return ingest.export_bundle(args.root, args.output, sign_key=key_path), 0
     if args.action == "optimize":
         inputs = []
         seen = set()
@@ -227,19 +484,33 @@ def execute(args):
             seen.add(digest)
             inputs.append((trial, int(cents)))
         result = trials.screen(inputs, args.max_failure, args.max_regression, args.max_ms, args.max_peak_mib)
+        if args.html or args.md:
+            reporter.write_reports("optimize", result, html_path=args.html, md_path=args.md)
         return result, int(result["preferred_trial"] is None)
     if args.action == "fetch":
         return cpu.fetch(args.target, args.model), 0
     if args.action == "plan":
         if args.target is None:
-            host = cpu.host()
-            profiles = [cpu.plan(key, *host, args.budget_mib, args.context, args.threads)
-                        for key in cpu.TARGETS]
+            host_info = cpu.host()
+            profiles = [
+                cpu.plan(
+                    key, *host_info, args.budget_mib, args.context, args.threads,
+                    device=args.device, gpu_layers=args.gpu_layers,
+                    kv_type=args.kv_type, max_output_tokens=args.max_output_tokens,
+                )
+                for key in cpu.TARGETS
+            ]
             return {"candidates": profiles}, 0 if any(p["fits"] for p in profiles) else 2
         profile = settings(args)
         return profile, 0 if profile["fits"] else 2
 
     root = args.root
+    if args.action == "handoff":
+        record = manifest(root)
+        with (root / "handoff.json").open("x", encoding="utf-8") as stream:
+            json.dump(record, stream, indent=2)
+            stream.write("\n")
+        return record, 0
     authority = tool.authorize(root, args.action)
     if args.action == "map":
         return mapping(args), 0
@@ -247,32 +518,55 @@ def execute(args):
         return fit(args, authority), 0
     if args.action == "replay" and args.save and (root / "replay.json").exists():
         raise ValueError("replay.json already exists, use a fresh trial")
-    identity, recipe, excluded, engine = reopen(root, authority)
+    device_override = args.device if getattr(args, "device", "auto") != "auto" else None
+    gpu_override = getattr(args, "gpu_layers", None)
+    identity, recipe, excluded, engine = reopen(
+        root, authority, device_override=device_override, gpu_layers_override=gpu_override
+    )
     task = recipe["contract"]
-    instruction = tool.prompt(task, recipe["examples"])
+    ex_format = recipe.get("example_format", "system")
+    instruction, chat_examples = _prompt_and_examples(task, recipe["examples"], ex_format)
     temperature = recipe.get("temperature", 0)
-    meta = {"recipe_id": identity, "target": recipe["target"], "load_ms": engine.load_ms,
-            "provider": recipe.get("provider", "anthropic"), "temperature": temperature,
-            "context": recipe["context"], "threads": recipe["threads"], "examples": len(recipe["examples"])}
+    max_output = recipe.get("max_output_tokens", cpu.OUTPUT_TOKENS)
+    meta = {
+        "recipe_id": identity, "target": recipe["target"], "load_ms": engine.load_ms,
+        "provider": recipe.get("provider", "anthropic"), "temperature": temperature,
+        "context": recipe["context"], "threads": recipe["threads"], "examples": len(recipe["examples"]),
+        "device": recipe.get("device", "cpu"), "kv_type": recipe.get("kv_type", "f16"),
+    }
+    if recipe.get("unpinned_weights"):
+        meta["unpinned_weights"] = True
     if args.action == "run":
         text = sys.stdin.read() if str(args.input) == "-" else args.input.read_text(encoding="utf-8-sig")
         seed = secrets.randbits(31) if temperature else 42
-        fields, elapsed = infer(engine, task, instruction, text, temperature, seed)
+        fields, elapsed = infer(
+            engine, task, instruction, text, temperature, seed,
+            examples=chat_examples, max_tokens=max_output,
+        )
+        proposal = fields if tool.is_multi_tool(task) else {"name": task["tool"]["name"], "input": fields}
         return {**meta, "seed": seed, "generation_ms": elapsed, "peak_mib": cpu.peak_mib(),
-                "proposal": {"name": task["tool"]["name"], "input": fields}}, 0
+                "proposal": proposal}, 0
 
     source, cases, workload_id = workload(root, recipe, excluded)
     expected, before, after, timings = {}, {}, {}, {}
     elapsed_ms = {}
-    for uid, (text, recorded, approved, _) in cases.items():
+    details = {}
+    for uid, row in cases.items():
+        text, recorded, approved, _group = row[:4]
+        turns = row[4] if len(row) > 4 else None
         try:
             start = perf_counter()
             seed = int(fingerprint(uid)[:7], 16) if temperature else 42
-            after[uid], timings[uid] = infer(engine, task, instruction, text, temperature, seed)
+            after[uid], timings[uid] = infer(
+                engine, task, instruction, text, temperature, seed,
+                history=turns, examples=chat_examples, max_tokens=max_output,
+            )
             elapsed_ms[uid] = round(1000 * (perf_counter() - start))
         except (ValueError, RuntimeError) as exc:
             raise type(exc)(f"{uid}: {exc}, no complete comparison") from exc
         before[uid], expected[uid] = recorded, approved
+        if getattr(args, "include_values", False):
+            details[uid] = {"text": text, "approved": approved, "before": recorded, "after": after[uid]}
     report = compare(expected, before, after)
     lost = {row["id"] for row in report["changes"] if row["change"] == "lost"}
     failed = lost | {row["id"] for row in report["changes"] if row["change"] == "missed"}
@@ -287,12 +581,45 @@ def execute(args):
         with (root / "replay.json").open("x", encoding="utf-8") as stream:
             json.dump({"report": result, "digest": fingerprint(result)}, stream, indent=2)
             stream.write("\n")
+    if args.html or args.md:
+        cost_params = None
+        if args.monthly_calls is not None or args.api_cost_per_1k is not None or args.local_monthly_cost is not None:
+            cost_params = {
+                "monthly_calls": args.monthly_calls,
+                "api_cost_per_1k_usd": args.api_cost_per_1k,
+                "local_monthly_usd": args.local_monthly_cost,
+            }
+        reporter.write_reports(
+            "replay", result,
+            html_path=args.html, md_path=args.md,
+            details=details if args.include_values else None,
+            cost_params=cost_params,
+        )
     return result, int(bool(failed))
 
 
-def display(action, result):
-    if action == "map":
-        print(f"{result['provider']} -> {result['tool']} ({', '.join(result['fields'])})")
+def display(action, result, root=None):
+    if action == "handoff":
+        print(f"Verified {result['target']} and recipe {result['recipe_id'][:12]}.")
+        print("Saved handoff.json. Open this directory in Carryform Work for local execution.")
+        print("Development only. No data uploaded or production access granted.")
+    elif action == "export-bundle":
+        sig = f"signed (Ed25519 key {result['public_key_sha256'][:12]})" if result["signed"] else "unsigned"
+        print(f"Exported {result['bundle']} ({len(result['files'])} files, {sig}, weights excluded).")
+        print(result["signature_notice"])
+    elif action == "import":
+        print(f"Imported {result['approved_cases']} approved and {result['pending_review']} pending cases ({result['provider']}).")
+        print(f"Authority recorded until {result['retain_until']}. Next step: carryform-diff {result['next']} {result['workflow_dir']}")
+    elif action == "review":
+        print(f"Reviewed cases: {result['approved']} approved, {result['examples_saved']} examples, "
+              f"{result['skipped']} skipped, {result['remaining']} remaining.")
+    elif action == "bench":
+        print(f"Compared {result['cases']} cases ({result['total_fields']:,} fields) in "
+              f"{result['elapsed_ms']} ms ({result['fields_per_sec']:,} fields/sec, "
+              f"{result['traced_peak_mib']} MiB peak Python heap).")
+    elif action == "map":
+        tool_label = result["tool"] if isinstance(result["tool"], str) else ", ".join(result["tool"])
+        print(f"{result['provider']} -> {tool_label} ({', '.join(result['fields'])})")
         print("Fit stores instructions and the tool schema. Input text stays outside the recipe.")
         if result["cases"] is not None:
             print(f"{result['cases']} reviewed cases across {result['groups']} groups")
@@ -305,19 +632,26 @@ def display(action, result):
         best = result["preferred_trial"]
         print(f"Development choice: trial {best}. Verify on a fresh sample." if best else "HOLD - no feasible trial")
     elif action == "plan" and "candidates" in result:
-        print("CPU estimates only. Select one target explicitly before fetching or fitting.")
+        print("Local fit estimates only. Select one verified target explicitly before fetching or fitting.")
         for candidate in result["candidates"]:
-            verdict = "fits" if candidate["fits"] else "insufficient RAM"
-            print(f"{candidate['target']:16} {candidate['context']:4} tokens  "
+            if not candidate.get("verified_hash", True):
+                verdict = "unverified hash (use openai-compat or pin SHA-256)"
+            else:
+                verdict = "fits" if candidate["fits"] else "insufficient RAM"
+            print(f"{candidate['target']:16} {candidate['origin']:2} {candidate['device']:5} "
+                  f"{candidate['context']:4} tok ({candidate['kv_type']:3})  "
                   f"{candidate['estimated_mib']:5} / {candidate['usable_mib']} MiB  {verdict}")
     elif action in ("plan", "fit"):
-        print(f"{result['target']}  CPU  {result['threads']} threads  {result['context']} tokens")
+        print(f"{result['target']}  {result['device'].upper()}  {result['threads']} threads  "
+              f"{result['context']} tokens  kv={result.get('kv_type', 'f16')}")
         print(f"{result['weights_mib']} MiB weights + {result['kv_mib']} MiB cache + "
               f"{result['runtime_allowance_mib']} MiB allowance = {result['estimated_mib']} MiB estimated")
         verdict = "within budget" if result["fits"] else "insufficient RAM"
         print(f"{result['usable_mib']} MiB usable after reserve and cap, {verdict}")
         if action == "fit":
-            print(f"Verified GGUF and loaded model. Saved local.json with {result['examples']} examples.")
+            if result.get("unpinned_weights"):
+                print("WARNING: openai-compat server cannot be SHA-256 weight-pinned like a local GGUF.")
+            print(f"Saved local.json with {result['examples']} examples ({result.get('example_format', 'system')} format).")
     elif action == "replay":
         stats = result["empirical"]
         print(f"{result['source']}  {result['before']}/{result['fields']} fields")
@@ -331,8 +665,12 @@ def display(action, result):
             print("Showing 30 changes. Use --json for all.")
         print(f"Process peak {result['peak_mib']} MiB, load {result['load_ms']} ms, "
               f"generation {sum(result['generation_ms'].values())} ms total")
-        print("HOLD - local errors remain" if result["exact_cases"] != result["cases"]
-              else "All recorded cases matched approvals. Review before use.")
+        if result["exact_cases"] != result["cases"]:
+            print("HOLD - local errors remain")
+            if root is not None:
+                print(f"Next step: run 'carryform-diff export-bundle {root} -o bundle.tar.gz' to fit a local adapter in Carryform without losing verified cases.")
+        else:
+            print("All recorded cases matched approvals. Review before use.")
     elif action == "run":
         print(json.dumps(result["proposal"], indent=2))
     else:
@@ -350,7 +688,7 @@ def local_main(argv):
         elif args.action == "fetch":
             message = "download failed, check connectivity and local disk space"
         elif isinstance(exc, FileNotFoundError) and exc.filename:
-            known = {"request.json", "authority.json", "local.json", "cases.jsonl", "examples.jsonl", "replay.json"}
+            known = {"request.json", "authority.json", "local.json", "cases.jsonl", "examples.jsonl", "replay.json", "pending.jsonl"}
             if Path(exc.filename).name in known:
                 message = f"missing {Path(exc.filename).name}"
         print(message, file=sys.stderr)
@@ -358,8 +696,8 @@ def local_main(argv):
     except (ValueError, RuntimeError) as exc:
         print(f"{args.action} failed: {exc}", file=sys.stderr)
         return 3 if isinstance(exc, RuntimeError) else 2
-    if args.json:
+    if getattr(args, "json", False):
         print(json.dumps(result, indent=2))
     else:
-        display(args.action, result)
+        display(args.action, result, getattr(args, "root", None))
     return code

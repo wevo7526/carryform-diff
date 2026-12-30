@@ -1,132 +1,252 @@
-<h1 align="center"><img src="assets/banner.svg" width="100%" alt="Carryform Diff — Move a Claude tool to your laptop."></h1>
+<h1 align="center"><img src="assets/banner.svg" width="100%" alt="Carryform Diff: Migrate off Claude. Own your intelligence."></h1>
 
 <p align="center">
-  <a href="#quickstart"><strong>Quickstart</strong></a> &nbsp;·&nbsp;
-  <a href="SOURCES.md">API formats</a> &nbsp;·&nbsp;
-  <a href="WORKFLOW.md">Your first migration</a> &nbsp;·&nbsp;
-  <a href="#compare-candidates">Compare candidates</a> &nbsp;·&nbsp;
-  <a href="LICENSE">MIT</a>
+  <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-084732?style=flat-square">
+  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-084732?style=flat-square">
+  <img alt="Zero-dependency core" src="https://img.shields.io/badge/core-zero%20dependencies-146548?style=flat-square">
+  <img alt="Works 100% offline" src="https://img.shields.io/badge/runtime-100%25%20offline-082F24?style=flat-square">
 </p>
 
-**Which requests can you take off a hosted API?** Carryform Diff runs a tool call on your CPU and shows which decisions changed. Compare a local model with saved responses, check both against human approvals and keep the recipe that works on your hardware.
+<p align="center">
+  <a href="#10-second-quickstart"><strong>Quickstart</strong></a> &nbsp;·&nbsp;
+  <a href="#bring-your-saved-api-calls">Saved API formats</a> &nbsp;·&nbsp;
+  <a href="#real-world-claude-migration">Real traffic workflow</a> &nbsp;·&nbsp;
+  <a href="#install-by-platform">Install</a> &nbsp;·&nbsp;
+  <a href="#hold-to-pass-a-real-local-run">Verified run</a> &nbsp;·&nbsp;
+  <a href="#carryform-diff-vs-carryform-platform">CLI vs. Platform</a>
+</p>
 
-You can remove the hosted records after evaluation. The fitted workflow runs without a provider key, a Carryform account or a network connection.
+## Migrate off Claude. Own your intelligence.
 
-<img src="assets/pipeline.svg" width="100%" alt="Saved API call → local model → decision diff">
+**Test whether a local open-weights model can replace a hosted API decision without losing the expert corrections you already taught your system.**
 
-## Pick a workflow
+Carryform Diff compiles saved tool calls into a pinned, offline local recipe, replays your held-out cases with grammar-constrained decoding, and counts every **kept**, **lost**, **fixed**, and **missed** field against human approvals. A gain never cancels a loss. Once verified, you can remove the hosted records and run completely offline on hardware you own.
 
-<table>
-<tr>
-<td width="33%" valign="top">
-<img src="assets/planning.svg" width="38" alt=""><br>
-<strong><a href="WORKFLOW.md#planning">Planning</a></strong>
-<p>Choose the next step for a CSV export and identify what blocks it.</p>
-<code>--workflow planning</code>
-</td>
-<td width="33%" valign="top">
-<img src="assets/coding.svg" width="38" alt=""><br>
-<strong><a href="WORKFLOW.md#coding">Coding</a></strong>
-<p>Review a Python limit check and choose a test for the exact boundary.</p>
-<code>--workflow coding</code>
-</td>
-<td width="33%" valign="top">
-<img src="assets/strategy.svg" width="38" alt=""><br>
-<strong><a href="WORKFLOW.md#strategy">Strategy</a></strong>
-<p>Decide whether to pause, pilot or expand based on evidence of repeat use.</p>
-<code>--workflow strategy</code>
-</td>
-</tr>
-</table>
+<img src="assets/pipeline.svg" width="100%" alt="Saved API call -> local model -> decision diff">
 
-These are small, editable examples of one structured decision. Diff accepts one required tool per request. It never executes the proposed action. The original incident extraction example remains the default.
+---
 
-## Quickstart
+## 10-second quickstart
 
-**Just want to see a diff?** Run `python carryform_diff.py --demo` from this checkout. The comparator needs Python 3.10+ and no extra packages.
-
-**Want to run real inference?** Use the development checkout and [uv](https://docs.astral.sh/uv/). The v0.1.0 tag only compares files. We verified the CPU path on Windows x64 with AVX2 and Python 3.12.
+See a field-level regression diff immediately using the zero-dependency Python 3.10+ core:
 
 ```sh
-uv venv --python 3.12
-uv pip install --index https://abetlen.github.io/llama-cpp-python/whl/cpu --only-binary llama-cpp-python ".[local]"
+# From this checkout (zero external dependencies)
+python carryform_diff.py --demo
+
+# Or via uvx / pip
+uvx --from git+https://github.com/wevo7526/carryform-diff.git carryform-diff --demo
 ```
 
-Activate with `.venv\Scripts\Activate.ps1` in PowerShell or `source .venv/bin/activate` in bash.
-
-### 1. Inspect the workflow and check RAM
+Compare three existing JSONL files (approved answers, hosted baseline, local candidate) and emit an offline HTML readiness report:
 
 ```sh
-carryform-diff init private/coding --workflow coding
-carryform-diff map private/coding --cases
-carryform-diff plan --context 1024
+carryform-diff approved.jsonl before.jsonl after.jsonl --html readiness.html --md readiness.md
 ```
 
-The example creates fictional Claude requests, responses and approvals. `map` validates the saved records without calling a provider. `plan` checks all three pinned models against the same available RAM. Continue only if `olmo2-1b-q4` fits. A memory estimate tells you which models to test. Replay tells you which decisions they get right.
+Exit code **1** blocks CI whenever `lost > 0` (or when any error remains with `--strict`). On a single laptop CPU, the zero-dependency comparator checks **80,000 fields in ~88 ms (~900,000 fields/sec, 0.11 MiB heap)**.
 
-### 2. Prepare one local model
+---
+
+## Bring your saved API calls
+
+Carryform Diff includes **five offline provider adapters** (`carryform_sources.py`) that read saved single-turn or multi-turn request/response bodies without provider keys, logins, or SDKs:
+
+| Provider (`--provider`) | Format supported | Multi-turn & Multi-tool |
+| --- | --- | --- |
+| `anthropic` (default) | Claude Messages API (`tools` + `tool_choice`) | Up to 24 turns, 1 to 16 tools |
+| `openai` | OpenAI Chat Completions (`function` tools) | Up to 24 turns, 1 to 16 tools |
+| `azure` | Azure OpenAI Chat Completions | Up to 24 turns, 1 to 16 tools |
+| `bedrock` | Amazon Bedrock Converse (`toolConfig`) | Up to 24 turns, 1 to 16 tools |
+| `vertex` | Google Vertex AI Gemini (`functionDeclarations`) | Up to 24 turns, 1 to 16 tools |
+
+Supports closed enums, `boolean`, bounded `integer`/`number`, constrained `string` (`maxLength`, `pattern`, `format: date`), optional/nullable fields, bounded string/enum arrays, and `evidence` line-number citations. See [SOURCES.md](SOURCES.md) for shapes and fixtures.
+
+---
+
+## Real-world Claude migration (3 steps)
+
+Have saved Anthropic, OpenAI, LiteLLM, Helicone, or Langfuse JSONL exports (or capture local calls through the loopback-only `127.0.0.1` shadow proxy)?
 
 ```sh
+# 1. Import saved logs (auto-detects provider, strips API keys, records authority & expiry)
+carryform-diff import claude-logs.jsonl private/triage --owner ops-team --retain-days 30
+
+# 2. Step through cases in your terminal to approve, edit, or save few-shot examples
+carryform-diff review private/triage
+
+# 3. Fit a pinned local model, replay, and generate an offline HTML readiness report
+carryform-diff plan --context 1024 --kv-type q8
+carryform-diff fit private/triage granite33-2b-q4 private/granite.gguf --context 1024 --examples --kv-type q8
+carryform-diff replay private/triage --save --html private/readiness.html --md private/readiness.md
+```
+
+Already running Ollama, `llama-server`, vLLM, or LM Studio locally? Test any local model immediately without re-downloading GGUFs (loopback-only; Carryform warns that live servers cannot be SHA-256 weight-pinned):
+
+```sh
+carryform-diff fit private/triage granite33-2b-q4 --backend openai-compat --endpoint http://127.0.0.1:11434 --model-name granite3.3:2b
+```
+
+Need to capture local dev traffic cleanly? Run the localhost-only secret-scrubbing proxy (binds `127.0.0.1` only, never `0.0.0.0`):
+
+```sh
+carryform-diff proxy private/capture --upstream https://api.anthropic.com --port 8787 --owner ops-team
+```
+
+---
+
+## HOLD to PASS: a real local run
+
+Below is a real, executed end-to-end migration run on the built-in fictional incident extraction workflow (`--workflow incident`, 3 cases, 12 required fields with `--cite recovery` citation enforcement, 4 approved demonstrations) executed offline on one Windows x64 laptop (Intel Core Ultra 5 125U, CPU only, `llama-cpp-python 0.3.19`, Q8 KV cache + prefix KV cache reuse):
+
+### Step 1: Small 1B baseline hits `HOLD`
+
+```sh
+carryform-diff init private/olmo-inc --workflow incident
 carryform-diff fetch olmo2-1b-q4 private/olmo.gguf
-carryform-diff fit private/coding olmo2-1b-q4 private/olmo.gguf --context 1024 --examples
+carryform-diff fit private/olmo-inc olmo2-1b-q4 private/olmo.gguf --context 1024 --examples --cite recovery --kv-type q8
+carryform-diff replay private/olmo-inc --save
 ```
 
-`fetch` downloads and verifies a 936 MB GGUF from Ai2. Skip it if you already have the [pinned file](https://huggingface.co/allenai/OLMo-2-0425-1B-Instruct-GGUF/blob/62f8c199538474c3e33ed5d7e0580abd66686a27/OLMo-2-0425-1B-Instruct-Q4_K_M.gguf). Everything after the download works offline. `fit` pins the model, runtime settings, tool schema and optional examples in `local.json`. It leaves the weights unchanged.
-
-### 3. Run a new input and replay the old ones
-
-```sh
-carryform-diff run private/coding private/coding/new.txt
-carryform-diff replay private/coding --save
-```
-
-The new input asks whether `return n < 20` allows **at most 20** uploads. The local model correctly proposed `use_less_equal` and `accept_limit`. The next three cases exposed why a single good answer is insufficient.
+Observed output (exit code `1`):
 
 ```diff
-  claude-synthetic  5/6 fields
-  olmo2-1b-q4       2/6 fields  1/3 exact cases
+  claude-synthetic  11/12 fields
+  olmo2-1b-q4       10/12 fields  2/3 exact cases
+  3 groups  1 with errors  1 with new losses
 
-- LOST    exclusive / boundary_test
-- LOST    exclusive / change
-+ FIXED   inclusive / change
-- LOST    unchanged / boundary_test
-- LOST    unchanged / change
+- LOST    restored / evidence
+- LOST    restored / recovery
++ FIXED   restored / scope
 
+  Process peak 1450.8 MiB, load 718 ms, generation 7002 ms total (warm cases: 1460 ms, 1495 ms)
   HOLD - local errors remain
 ```
 
-This is one development run with real local weights and a deliberately imperfect fictional baseline. `replay` exits **1** when any local field misses its approval. `--save` keeps a private `replay.json` for comparison. Use a fresh directory for a new trial.
+The 1B model fixed the baseline's scope error on `restored`, but lost `recovery` and `evidence`. Because gains never cancel losses, the gate holds.
 
-## Bring your own material
-
-| Saved input | Start here |
-| --- | --- |
-| Claude Messages · OpenAI or Azure OpenAI Chat Completions · Amazon Bedrock Converse · Google Vertex AI Gemini | [Map a saved function call](SOURCES.md) |
-| A local text file, code snippet or product brief | [Define the decisions and allowed answers](WORKFLOW.md) |
-| Already have approved answers and two sets of predictions? | [Compare three JSONL files](WORKFLOW.md#compare-existing-files) |
-
-Use only records you have permission to retain and reuse. Declare the owner, permitted operations and expiry first. Keep examples, weights, recipes and reports in private local storage. Source answers are evidence of past behavior. A human decides what counts as correct.
-
-## Compare candidates
-
-Fit another candidate in a fresh directory against the same records and run `replay --save`. Supply each trial's allocated cost in cents and your hard limits. The following numbers illustrate the syntax.
+### Step 2: Step up to verified `granite33-2b-q4` and clear the gate
 
 ```sh
-carryform-diff optimize --trial private/base 100 --trial private/coding 150 --max-failure 0 --max-regression 0 --max-ms 10000 --max-peak-mib 2048
+carryform-diff init private/granite-inc --workflow incident
+carryform-diff fetch granite33-2b-q4 private/granite.gguf
+carryform-diff fit private/granite-inc granite33-2b-q4 private/granite.gguf --context 1024 --examples --cite recovery --kv-type q8
+carryform-diff replay private/granite-inc --save --html private/granite-readiness.html
 ```
 
-Diff excludes trials outside those limits, then ranks the rest by cost per correct, on-time result. It reports `hold` when no trial qualifies for further review. [How groups, timing and cost work](WORKFLOW.md#compare-trials).
+Observed output (exit code `0`):
 
-| CPU target | Download | Evidence |
-| --- | ---: | --- |
-| `olmo2-1b-q4` | 936 MB | Ran on one laptop |
-| `olmo2-1b-q8` | 1.58 GB | Metadata checked |
-| `olmo2-7b-q4` | 4.47 GB | Metadata checked |
+```diff
+  claude-synthetic  11/12 fields
+  granite33-2b-q4   12/12 fields  3/3 exact cases
+  3 groups  0 with errors  0 with new losses
 
-The [OLMo 2 family](https://allenai.org/olmo2) comes from [Seattle-based Ai2](https://allenai.org/about). Review [model terms](https://huggingface.co/allenai/OLMo-2-0425-1B-Instruct) separately from the code license. The [target catalog](carryform_cpu.py) pins file revisions and hashes. A failed run never switches models.
++ FIXED   restored / scope
 
-## Project status
+  Process peak 2724.0 MiB, load 1398 ms, generation 12903 ms total (warm cases: 2191 ms, 2334 ms)
+  All recorded cases matched approvals. Review before use.
+```
 
-Development preview for single-turn CPU inference. No live account import, chat history migration, weight training, GPU serving or cluster deployment. This tool cannot recover a provider's private reasoning. Use an independent sample before moving real traffic.
+> **Honest scope note:** These numbers come from a real local execution on real verified GGUF weights, using the built-in fictional 3-case incident fixture. Clearing a 3-case development fixture does not qualify production traffic; always validate on an untouched holdout sample before retiring a hosted workflow.
 
-[Contribute](CONTRIBUTING.md) · [File guide](WORKFLOW.md) · [Source adapters](SOURCES.md) · [Carryform](https://carryform.co/)
+Compare matched trials against your latency, memory, and risk ceilings:
+
+```sh
+carryform-diff optimize \
+  --trial private/olmo-inc 100 \
+  --trial private/granite-inc 150 \
+  --max-failure 0 --max-regression 0 --max-ms 15000 --max-peak-mib 4096 \
+  --html private/trials.html
+```
+
+---
+
+## Install by platform
+
+The JSONL decision comparator (`carryform_diff.py`) needs only Python 3.10+. To run local GGUF inference, install the `[local]` extra for your hardware:
+
+### macOS (Apple Silicon / Metal)
+
+```sh
+uv venv --python 3.12 && source .venv/bin/activate
+CMAKE_ARGS="-DGGML_METAL=on" uv pip install ".[local]"
+carryform-diff plan --device metal --kv-type q8
+```
+
+### Linux (CPU or NVIDIA CUDA)
+
+```sh
+uv venv --python 3.12 && source .venv/bin/activate
+
+# CPU
+uv pip install --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu ".[local]"
+
+# NVIDIA CUDA 12.x
+uv pip install --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124 ".[local]"
+carryform-diff plan --device auto --kv-type q8
+```
+
+### Windows (CPU or NVIDIA CUDA)
+
+```powershell
+uv venv --python 3.12
+.venv\Scripts\Activate.ps1
+
+# CPU (0.3.19 is the tested AVX2 wheel; 0.3.29/0.3.38 CPU wheels can crash with illegal instructions on AVX2 CPUs)
+uv pip install --index https://abetlen.github.io/llama-cpp-python/whl/cpu --only-binary llama-cpp-python "llama-cpp-python==0.3.19" ".[local]"
+
+# NVIDIA CUDA 12.x
+uv pip install --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124 ".[local]"
+```
+
+Optional Ed25519 bundle signing extra: `uv pip install ".[sign]"`.
+
+---
+
+## Verified local target catalog
+
+| Target | Developer / Origin | License | Download | Hash status |
+| --- | --- | --- | ---: | --- |
+| `olmo2-1b-q4` (default) | Ai2 (US) | Apache-2.0 | 936 MB | SHA-256 verified, tested locally |
+| `olmo2-1b-q8` | Ai2 (US) | Apache-2.0 | 1.58 GB | SHA-256 verified |
+| `olmo2-7b-q4` | Ai2 (US) | Apache-2.0 | 4.47 GB | SHA-256 verified |
+| `granite33-2b-q4` | IBM (US) | Apache-2.0 | 1.55 GB | SHA-256 verified, tested locally |
+| `llama32-3b-q4`, `llama31-8b-q4`, `gemma3-4b-q4`, `mistral-7b-q4`, `qwen25-3b/7b/14b-q4` | Meta / Google / Mistral / Alibaba | Family license | Catalog template | Unverified hash (use `--backend openai-compat` or pin a verified SHA-256) |
+
+`--kv-type q8` (default) uses quantized 8-bit KV cache + Flash Attention to cut KV memory by 50% compared to FP16, while prefix KV cache reuse keeps the evaluated system prompt and few-shot examples resident across cases. A failed run never silently switches models.
+
+---
+
+## Starter workflows
+
+| Workflow | Flag | What it tests |
+| --- | --- | --- |
+| Incident extraction (default) | `--workflow incident` | Component, scope, production recovery, and supporting line citations |
+| Planning | `--workflow planning` | Next export step and missing prerequisite |
+| Coding | `--workflow coding` | Python comparison boundary fix and exact-limit test |
+| Strategy | `--workflow strategy` | Pause, pilot, or expand rollout decision from usage evidence |
+
+---
+
+## Carryform Diff vs. Carryform Platform
+
+When a base local model cannot clear the gate with prompting alone, export your verified workflow (without weights) via `carryform-diff export-bundle private/triage -o triage.tar.gz` and hand it off to Carryform Platform:
+
+| Capability | Carryform Diff (Free, MIT, Local CLI) | Carryform Platform (`carryform.co`) |
+| --- | --- | --- |
+| Zero-dependency field-level diff & CI gate | Included (`.github/workflows/gate-example.yml`) | Uses the same regression contract |
+| Offline provider adapters (Claude, OpenAI, Azure, Bedrock, Vertex) | Included | Consumes exported `carryform.diff-bundle/1` archives |
+| Single-node local replay, Q8 KV cache & HTML readiness report | Included | Visual workbench in Suite Migration Review |
+| Solo local Work surface (Code, Plan, Strategy, Imported tool) | `handoff.json` export | Local workstation portal (`apps/portal`, prototype) |
+| Persistent evidence archive & revocation tracking | Local `authority.json` declaration | Append-only evidence archive & tool-case records (prototype) |
+| Local LoRA adapter training & reload verification | Not included (weights stay frozen) | Local CPU/opt-in GPU LoRA trainer + Rust verifier (prototype) |
+| Stage-loss attribution (source -> adapted -> export -> device) | Single-stage replay | Full stage-boundary attribution & partitioned offline replicas (prototype) |
+| Commercial migration assessment | Self-serve | Guided workflow migration assessment ([carryform.co](https://carryform.co/)) |
+
+> Platform capabilities above reflect their current prototype status. Multi-host online serving and multi-tenant team approvals are not production-ready.
+
+---
+
+## Links
+
+[File & command guide](WORKFLOW.md) · [Saved API adapters](SOURCES.md) · [CI gate template](.github/workflows/gate-example.yml) · [Changelog](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Carryform](https://carryform.co/)

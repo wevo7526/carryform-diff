@@ -1,7 +1,16 @@
-"""Offline adapters for saved, single-turn, forced function calls."""
+"""Offline adapters for saved single-turn or multi-turn forced function calls."""
 import re
 
-from carryform_tool import check, is_text, parse, request_parts, source_fields, validate_tool
+from carryform_tool import (
+    _format_turns_text,
+    _validate_turns,
+    check,
+    is_text,
+    parse,
+    request_turns,
+    source_fields,
+    validate_tools,
+)
 
 
 PROVIDERS = ("anthropic", "openai", "azure", "bedrock", "vertex")
@@ -14,9 +23,10 @@ def one(items):
 
 
 def text_block(items):
-    block = one(items)
-    check(block.keys() == {"text"} and is_text(block["text"]), "expected plain text")
-    return block["text"]
+    check(isinstance(items, list) and len(items) >= 1
+          and all(isinstance(b, dict) and b.keys() == {"text"} and is_text(b["text"]) for b in items),
+          "expected plain text")
+    return "\n".join(b["text"] for b in items)
 
 
 def identifier(value):
@@ -25,45 +35,70 @@ def identifier(value):
     return value
 
 
+def _chat_content(content):
+    if isinstance(content, str):
+        check(is_text(content), "expected plain message text")
+        return content
+    check(isinstance(content, list) and len(content) >= 1
+          and all(isinstance(p, dict) and p.get("type") == "text" and is_text(p.get("text")) for p in content),
+          "expected plain text content")
+    return "\n".join(p["text"] for p in content)
+
+
 def chat(request):
     check(request.keys() <= {"model", "messages", "tools", "tool_choice", "temperature",
-                            "max_tokens", "max_completion_tokens", "parallel_tool_calls"},
+                             "max_tokens", "max_completion_tokens", "parallel_tool_calls"},
           "unsupported Chat Completions request")
     identifier(request["model"])
     messages = request["messages"]
-    check(isinstance(messages, list) and len(messages) in (1, 2)
-          and all(isinstance(m, dict) and m.keys() == {"role", "content"} for m in messages)
-          and messages[-1]["role"] == "user", "expected a single user turn")
+    check(isinstance(messages, list) and 1 <= len(messages) <= 25
+          and all(isinstance(m, dict) and m.keys() == {"role", "content"} for m in messages),
+          "expected 1 to 25 chat messages")
     system = ""
-    if len(messages) == 2:
-        check(messages[0]["role"] in ("system", "developer"), "unexpected message role")
-        system = messages[0]["content"]
-    call = one(request["tools"])
-    check(call.keys() == {"type", "function"} and call["type"] == "function", "expected function")
-    fn = call["function"]
-    check(fn.keys() <= {"name", "parameters", "description", "strict"}, "unsupported function")
-    check(request["tool_choice"] in ("required", {"type": "function", "function": {"name": fn["name"]}}),
-          "expected one required function")
-    return system, messages[-1]["content"], fn, fn["parameters"]
+    start = 0
+    if messages[0]["role"] in ("system", "developer"):
+        system = _chat_content(messages[0]["content"])
+        start = 1
+    turns = _validate_turns([(m["role"], _chat_content(m["content"])) for m in messages[start:]])
+    raw_tools = request["tools"]
+    check(isinstance(raw_tools, list) and 1 <= len(raw_tools) <= 16, "expected 1 to 16 functions")
+    fns = []
+    for call in raw_tools:
+        check(isinstance(call, dict) and call.keys() == {"type", "function"} and call["type"] == "function",
+              "expected function")
+        fn = call["function"]
+        check(isinstance(fn, dict) and fn.keys() <= {"name", "parameters", "description", "strict"},
+              "unsupported function")
+        fns.append((fn, fn["parameters"]))
+    choice = request["tool_choice"]
+    allowed = ("required", *({"type": "function", "function": {"name": fn["name"]}} for fn, _ in fns))
+    check(choice in allowed, "expected required or named function tool_choice")
+    return system, turns, fns
 
 
 def bedrock(request):
     check(request.keys() <= {"modelId", "messages", "system", "toolConfig", "inferenceConfig"},
           "unsupported Converse request")
     identifier(request["modelId"])
-    user = one(request["messages"])
-    check(user["role"] == "user", "expected user message")
+    messages = request["messages"]
+    check(isinstance(messages, list) and 1 <= len(messages) <= 24, "expected 1 to 24 Converse messages")
+    turns = _validate_turns([(m["role"], text_block(m["content"])) for m in messages])
     system = text_block(request["system"]) if "system" in request else ""
     config = request["toolConfig"]
-    fn = one(config["tools"])["toolSpec"]
-    check(config["toolChoice"] in ({"tool": {"name": fn["name"]}}, {"any": {}}),
-          "expected a forced Converse tool")
-    return system, text_block(user["content"]), fn, fn["inputSchema"]["json"]
+    raw_tools = config["tools"]
+    check(isinstance(raw_tools, list) and 1 <= len(raw_tools) <= 16, "expected 1 to 16 Converse tools")
+    fns = [(entry["toolSpec"], entry["toolSpec"]["inputSchema"]["json"]) for entry in raw_tools]
+    allowed = ({"any": {}}, *({"tool": {"name": fn["name"]}} for fn, _ in fns))
+    check(config["toolChoice"] in allowed, "expected a forced Converse tool")
+    return system, turns, fns
 
 
 def vertex_schema(schema):
     result = dict(schema)
-    result["type"] = schema["type"].lower()
+    if isinstance(schema.get("type"), str):
+        result["type"] = schema["type"].lower()
+    elif isinstance(schema.get("type"), list):
+        result["type"] = [t.lower() for t in schema["type"]]
     if "properties" in schema:
         result["properties"] = {k: vertex_schema(v) for k, v in schema["properties"].items()}
     if "items" in schema:
@@ -74,38 +109,60 @@ def vertex_schema(schema):
 def vertex(request):
     check(request.keys() <= {"systemInstruction", "contents", "tools", "toolConfig", "generationConfig"},
           "unsupported generateContent request")
-    user = one(request["contents"])
-    check(user.get("role", "user") == "user", "expected user message")
+    contents = request["contents"]
+    check(isinstance(contents, list) and 1 <= len(contents) <= 24, "expected 1 to 24 Gemini contents")
+    turns = []
+    for entry in contents:
+        raw_role = entry.get("role", "user")
+        check(raw_role in ("user", "model"), "unexpected Gemini role")
+        role = "assistant" if raw_role == "model" else "user"
+        turns.append((role, text_block(entry["parts"])))
+    _validate_turns(turns)
     system = text_block(request["systemInstruction"]["parts"]) if "systemInstruction" in request else ""
-    fn = one(one(request["tools"])["functionDeclarations"])
+    decls = one(request["tools"])["functionDeclarations"]
+    check(isinstance(decls, list) and 1 <= len(decls) <= 16, "expected 1 to 16 Gemini functions")
+    fns = [(fn, vertex_schema(fn["parameters"])) for fn in decls]
     choice = request["toolConfig"]["functionCallingConfig"]
-    check(choice["mode"] == "ANY" and choice.get("allowedFunctionNames", [fn["name"]]) == [fn["name"]],
-          "expected one forced Gemini function")
-    return system, text_block(user["parts"]), fn, vertex_schema(fn["parameters"])
+    names = [fn["name"] for fn, _ in fns]
+    allowed_names = choice.get("allowedFunctionNames", names)
+    check(choice["mode"] == "ANY" and isinstance(allowed_names, list) and set(allowed_names) <= set(names)
+          and len(allowed_names) >= 1, "expected forced Gemini function")
+    return system, turns, fns
 
 
-def read_request(provider, request):
+def read_request_turns(provider, request):
     if provider == "anthropic":
-        return request_parts(request)
+        return request_turns(request)
     try:
         reader = {"openai": chat, "azure": chat, "bedrock": bedrock, "vertex": vertex}[provider]
-        system, text, fn, schema = reader(request)
-        check((system == "" or is_text(system)) and is_text(text), "expected plain instructions and text")
-        tool = {"name": fn["name"], "input_schema": schema}
-        if "description" in fn:
-            tool["description"] = fn["description"]
-        validate_tool(tool)
-        return {"system": system, "tool": tool}, text
+        system, turns, fns = reader(request)
+        check(system == "" or is_text(system), "expected plain instructions")
+        tools = []
+        for fn, schema in fns:
+            entry = {"name": fn["name"], "input_schema": schema}
+            if "description" in fn:
+                entry["description"] = fn["description"]
+            tools.append(entry)
+        validate_tools(tools)
+        contract = {"system": system, "tool": tools[0]} if len(tools) == 1 else {"system": system, "tools": tools}
+        return contract, _format_turns_text(turns), turns
     except (TypeError, KeyError, AttributeError, RecursionError) as exc:
         raise ValueError("unsupported saved request shape") from exc
 
 
-def read_response(provider, request, response, name):
+def read_request(provider, request):
+    contract, text, _turns = read_request_turns(provider, request)
+    return contract, text
+
+
+def read_response(provider, request, response, name_or_names):
     try:
         if provider == "anthropic":
-            fields = source_fields(response, name)
+            fields = source_fields(response, name_or_names)
             check(response.get("model") == request["model"], "Claude model ID mismatch")
             return request["model"], fields
+        multi = not isinstance(name_or_names, str)
+        allowed = set(name_or_names) if multi else {name_or_names}
         if provider in ("openai", "azure"):
             choice = one(response["choices"])
             msg = choice["message"]
@@ -113,26 +170,29 @@ def read_response(provider, request, response, name):
                   and not msg.get("refusal"), "incomplete chat function call")
             call = one(msg["tool_calls"])
             fn = call["function"]
-            check(call["type"] == "function" and fn["name"] == name and isinstance(fn["arguments"], str),
+            check(call["type"] == "function" and fn["name"] in allowed and isinstance(fn["arguments"], str),
                   "unexpected function call")
             fields = parse(fn["arguments"])
             model = identifier(response["model"])
+            selected = fn["name"]
         elif provider == "bedrock":
             msg = response["output"]["message"]
             check(response["stopReason"] == "tool_use" and msg["role"] == "assistant",
                   "incomplete Converse response")
             fn = one(msg["content"])["toolUse"]
-            fields, model = fn["input"], identifier(request["modelId"])
+            fields, model, selected = fn["input"], identifier(request["modelId"]), fn["name"]
         elif provider == "vertex":
             candidate = one(response["candidates"])
             msg = candidate["content"]
             check(candidate["finishReason"] == "STOP" and msg["role"] == "model",
                   "incomplete Gemini response")
             fn = one(msg["parts"])["functionCall"]
-            fields, model = fn["args"], identifier(response["modelVersion"])
+            fields, model, selected = fn["args"], identifier(response["modelVersion"]), fn["name"]
         else:
             raise ValueError("unknown source format")
-        check(fn["name"] == name and isinstance(fields, dict), "expected matching function arguments")
+        check(selected in allowed and isinstance(fields, dict), "expected matching function arguments")
+        if multi:
+            return model, {"tool": selected, "arguments": fields}
         return model, fields
     except (TypeError, AttributeError, KeyError) as exc:
         raise ValueError("unsupported saved response shape") from exc

@@ -2,6 +2,7 @@
 """Find field regressions between two JSONL runs against the same approved answers."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,10 @@ from time import sleep
 VERSION = "0.2.0.dev0"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
 MISSING = object()
+_LOCAL_COMMANDS = frozenset((
+    "init", "map", "plan", "fetch", "fit", "replay", "run",
+    "optimize", "handoff", "import", "review", "proxy", "export-bundle", "bench",
+))
 
 
 def unique(pairs):
@@ -30,24 +35,80 @@ def encode(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+def _validate(value, depth=0):
+    if depth > 64:
+        raise RecursionError("nesting limit exceeded")
+    kind = type(value)
+    if kind is str or kind is int or kind is bool or value is None:
+        return
+    if kind is float:
+        if not math.isfinite(value):
+            raise ValueError("non-finite number")
+        return
+    if kind is list:
+        nxt = depth + 1
+        for item in value:
+            _validate(item, nxt)
+        return
+    if kind is dict:
+        nxt = depth + 1
+        for k, v in value.items():
+            if type(k) is not str:
+                raise ValueError("expected string key")
+            _validate(v, nxt)
+        return
+    raise ValueError("unsupported JSON value")
+
+
+def _exact_equal(a, b):
+    if a is b:
+        return True
+    kind = type(a)
+    if kind is not type(b):
+        return False
+    if kind is str or kind is int or kind is bool or a is None:
+        return a == b
+    if kind is float:
+        return a == b and (a != 0.0 or math.copysign(1.0, a) == math.copysign(1.0, b))
+    if kind is list:
+        if len(a) != len(b):
+            return False
+        for x, y in zip(a, b):
+            if not _exact_equal(x, y):
+                return False
+        return True
+    if kind is dict:
+        if len(a) != len(b) or a.keys() != b.keys():
+            return False
+        for k, v in a.items():
+            if not _exact_equal(v, b[k]):
+                return False
+        return True
+    return encode(a) == encode(b)
+
+
 def read(path, label):
     rows = {}
-    with path.open(encoding="utf-8-sig") as stream:
+    loads = json.loads
+    fullmatch = NAME.fullmatch
+    require_fields = label == "approved"
+    with path.open(encoding="utf-8-sig", buffering=65536) as stream:
         for line, raw in enumerate(stream, 1):
             if not raw.strip():
                 continue
             try:
-                row = json.loads(raw, object_pairs_hook=unique, parse_constant=reject)
-                if type(row) is not dict or row.keys() != {"id", "fields"}:
+                row = loads(raw, object_pairs_hook=unique, parse_constant=reject)
+                if type(row) is not dict or len(row) != 2 or "id" not in row or "fields" not in row:
                     raise ValueError
                 uid, fields = row["id"], row["fields"]
-                if not isinstance(uid, str) or not NAME.fullmatch(uid) or uid in rows:
+                if type(uid) is not str or not fullmatch(uid) or uid in rows:
                     raise ValueError
-                if type(fields) is not dict or (label == "approved" and not fields):
+                if type(fields) is not dict or (require_fields and not fields):
                     raise ValueError
-                if not all(NAME.fullmatch(k) for k in fields):
-                    raise ValueError
-                encode(fields)
+                for k, v in fields.items():
+                    if not fullmatch(k):
+                        raise ValueError
+                    _validate(v)
             except (ValueError, RecursionError) as exc:
                 raise ValueError(f"{label} line {line}: check id, fields and duplicate keys") from exc
             rows[uid] = fields
@@ -57,33 +118,53 @@ def read(path, label):
 
 
 def same(a, b):
-    return a is not MISSING and encode(a) == encode(b)
+    return a is not MISSING and _exact_equal(a, b)
 
 
 def compare(approved, before, after):
     """Count each approved field once. Never let a gain cancel a loss."""
+    approved_keys = approved.keys()
     for name, run in (("before", before), ("after", after)):
-        if run.keys() != approved.keys():
+        if run.keys() != approved_keys:
             raise ValueError(f"{name} case IDs differ from approved cases")
-        if any(run[key].keys() - expected.keys() for key, expected in approved.items()):
-            raise ValueError(f"{name} has unexpected fields")
-    counts = dict(kept=0, lost=0, fixed=0, missed=0)
+        for key, expected in approved.items():
+            if not run[key].keys() <= expected.keys():
+                raise ValueError(f"{name} has unexpected fields")
+    kept = lost = fixed = missed = 0
     changes = []
+    append_change = changes.append
+    missing = MISSING
     for key in sorted(approved):
-        for field, expected in sorted(approved[key].items()):
-            a = before[key].get(field, MISSING)
-            b = after[key].get(field, MISSING)
-            if same(a, expected):
-                kind = "kept" if same(b, expected) else "lost"
+        exp_row = approved[key]
+        bef_row = before[key]
+        aft_row = after[key]
+        for field in sorted(exp_row):
+            expected = exp_row[field]
+            a = bef_row.get(field, missing)
+            b = aft_row.get(field, missing)
+            a_ok = a is not missing and _exact_equal(a, expected)
+            b_ok = b is not missing and _exact_equal(b, expected)
+            if a_ok:
+                if b_ok:
+                    kept += 1
+                else:
+                    lost += 1
+                    append_change({"id": key, "field": field, "change": "lost"})
+            elif b_ok:
+                fixed += 1
+                append_change({"id": key, "field": field, "change": "fixed"})
             else:
-                kind = "fixed" if same(b, expected) else "missed"
-            counts[kind] += 1
-            if kind != "kept":
-                changes.append({"id": key, "field": field, "change": kind})
-    return {"cases": len(approved), "fields": sum(counts.values()),
-            "before": counts["kept"] + counts["lost"],
-            "after": counts["kept"] + counts["fixed"],
-            "counts": counts, "changes": changes}
+                missed += 1
+                append_change({"id": key, "field": field, "change": "missed"})
+    counts = {"kept": kept, "lost": lost, "fixed": fixed, "missed": missed}
+    return {
+        "cases": len(approved),
+        "fields": kept + lost + fixed + missed,
+        "before": kept + lost,
+        "after": kept + fixed,
+        "counts": counts,
+        "changes": changes,
+    }
 
 
 def demo():
@@ -124,18 +205,23 @@ def render(result, play=False):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] in ("init", "map", "plan", "fetch", "fit", "replay", "run", "optimize") and not Path(argv[0]).is_file():
+    if argv and argv[0] in _LOCAL_COMMANDS and not Path(argv[0]).is_file():
         from carryform_local import local_main
         return local_main(argv)
     parser = argparse.ArgumentParser(
-        description="Move a hosted tool call to your CPU, or compare recorded JSONL files.",
-        epilog="Local workflow: init, map, plan, fetch, fit, replay, optimize, run. Try 'init --help'.",
+        description="Migrate hosted tool calls to local hardware and measure which decisions change.",
+        epilog=(
+            "Local migration commands: init, import, review, map, plan, fetch, fit, replay, "
+            "optimize, run, handoff, export-bundle, proxy, bench. Try 'init --help'."
+        ),
     )
     parser.add_argument("files", nargs="*", type=Path, metavar="FILE", help="approved, before, after (JSONL)")
     parser.add_argument("--demo", action="store_true", help="run a built-in example")
     parser.add_argument("--play", action="store_true", help="reveal the demo in a terminal")
     parser.add_argument("--json", action="store_true", help="print the complete machine-readable diff")
     parser.add_argument("--strict", action="store_true", help="also fail if any previous errors remain")
+    parser.add_argument("--html", type=Path, help="write a standalone offline HTML readiness report")
+    parser.add_argument("--md", type=Path, help="write a Markdown readiness report")
     parser.add_argument("--version", action="version", version=VERSION)
     args = parser.parse_args(argv)
     if args.play and (not args.demo or args.json):
@@ -152,6 +238,9 @@ def main(argv=None):
     except ValueError as exc:
         print(f"Invalid input: {exc}", file=sys.stderr)
         return 2
+    if args.html or args.md:
+        from carryform_report import write_diff_reports
+        write_diff_reports(result, html_path=args.html, md_path=args.md)
     if args.json:
         print(json.dumps(result, indent=2))
     else:

@@ -49,7 +49,8 @@ class LocalWorkflow(unittest.TestCase):
         self.assertEqual(code, 0, err)
         rows = json.loads(out)["candidates"]
         self.assertEqual([r["target"] for r in rows], list(cpu.TARGETS))
-        self.assertEqual([r["fits"] for r in rows], [True, False, False])
+        self.assertEqual([r["fits"] for r in rows], [True] + [False] * (len(cpu.TARGETS) - 1))
+        self.assertTrue(all(not r["verified_hash"] for r in rows[4:]))
         cpu.host.assert_called_once()
         self.assertEqual(self.cli("plan", "--budget-mib", 1)[0], 2)
         self.engine.generate.assert_not_called()
@@ -89,6 +90,19 @@ class LocalWorkflow(unittest.TestCase):
         self.assertIn("SHA-256", self.cli("replay", self.root)[2])
         self.model.unlink()
         self.assertIn("missing", self.cli("replay", self.root)[2])
+        self.engine.generate.assert_not_called()
+
+    def test_handoff_has_no_source_or_permissions(self):
+        self.fit()
+        code, body, err = self.cli("handoff", self.root)
+        self.assertEqual(code, 0, err)
+        record = json.loads(body)
+        self.assertFalse(record["production_approved"])
+        self.assertEqual(record, json.loads((self.root / "handoff.json").read_text()))
+        self.assertFalse({"owner","model","examples","contract","uses"} & record.keys())
+        self.assertEqual(self.cli("handoff", self.root)[0], 2)
+        self.model.write_bytes(b"oops")
+        self.assertIn("SHA-256", self.cli("handoff", self.root)[2])
         self.engine.generate.assert_not_called()
 
     def test_replay_uses_reviews_and_no_source_answers_in_prompt(self):

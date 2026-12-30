@@ -1,0 +1,43 @@
+# Example GitHub Actions CI gate: block model, prompt, or quantization swaps when any approved decision regresses.
+# Copy into your repository under .github/workflows/carryform-gate.yml and point it at your private test artifacts.
+name: Carryform Decision Gate
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  decision-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install carryform-diff (zero-dependency core)
+        run: python -m pip install --no-deps git+https://github.com/wevo7526/carryform-diff.git
+
+      - name: Check recorded decisions for regressions (fails when lost > 0)
+        run: |
+          carryform-diff \
+            evals/approved.jsonl \
+            evals/baseline.jsonl \
+            evals/candidate.jsonl \
+            --html readiness.html \
+            --md readiness.md
+
+      - name: Upload offline HTML readiness report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: carryform-readiness-report
+          path: |
+            readiness.html
+            readiness.md
