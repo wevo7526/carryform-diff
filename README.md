@@ -8,11 +8,11 @@
 </p>
 
 <p align="center">
-  <a href="#10-second-quickstart"><strong>Quickstart</strong></a> &nbsp;Â·&nbsp;
-  <a href="#bring-your-saved-api-calls">Saved API formats</a> &nbsp;Â·&nbsp;
-  <a href="#real-world-claude-migration-3-steps">Real traffic workflow</a> &nbsp;Â·&nbsp;
-  <a href="#install-by-platform">Install</a> &nbsp;Â·&nbsp;
-  <a href="#hold-to-pass-a-real-local-run">Verified run</a> &nbsp;Â·&nbsp;
+  <a href="#10-second-quickstart"><strong>Quickstart</strong></a> &nbsp;·&nbsp;
+  <a href="#bring-your-saved-api-calls">Saved API formats</a> &nbsp;·&nbsp;
+  <a href="#real-world-claude-migration-3-steps">Real traffic workflow</a> &nbsp;·&nbsp;
+  <a href="#install-by-platform">Install</a> &nbsp;·&nbsp;
+  <a href="#hold-to-pass-a-real-local-run">Verified run</a> &nbsp;·&nbsp;
   <a href="#carryform-local-vs-carryform-platform">CLI vs. Platform</a>
 </p>
 
@@ -273,4 +273,4 @@ When a base local model cannot clear the gate with prompting alone, export your 
 
 ## Links
 
-[File & command guide](WORKFLOW.md) Â· [Saved API adapters](SOURCES.md) Â· [CI gate template](.github/workflows/gate-example.yml) Â· [Changelog](CHANGELOG.md) Â· [Contribute](CONTRIBUTING.md) Â· [Carryform](https://carryform.co/)
+[File & command guide](WORKFLOW.md) · [Saved API adapters](SOURCES.md) · [CI gate template](.github/workflows/gate-example.yml) · [Changelog](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Carryform](https://carryform.co/)
