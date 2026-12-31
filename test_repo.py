@@ -118,6 +118,30 @@ class RepositoryTests(unittest.TestCase):
                 term.command("/review")
             self.assertEqual(self.module.read_bytes(),self.original)
 
+    def test_run_reviewed_map_with_selected_ranges_only(self):
+        term = Terminal()
+        client = term.engine = Mock(spec=Companion)
+        client.status.return_value = {"recipe":None}
+        step = dict(agent="reviewer",inputs=[0],tools=[],workflow="review",
+                    output="review.md",target="local",task="Review changes.")
+        flow = dict(title="Team review",steps=[step,dict(step,inputs=[1],agent="lead")])
+        row = dict(id="test",state="ready",output="review.md",result=dict(content="Review",check="Ready"))
+        client.do.side_effect = [{"flows":[flow]},{"id":"test"},row,row]
+        term.staged="previous context"
+        with redirect_stdout(io.StringIO()) as out:
+            term.command("/repo "+str(self.root))
+            term.command("/add app.py:1-2")
+            term.command("/workflow Team review")
+            term.command("/run Check totals")
+            self.module.write_text("stale")
+            with self.assertRaises(ValueError):
+                term.command("/run")
+        self.assertIn("lead · from step 1",out.getvalue())
+        self.assertEqual(client.do.call_args_list[1].args,("run-workflow",))
+        self.assertEqual(client.do.call_args_list[1].kwargs,dict(authorized=True,flow=flow,
+            source="Check totals\n\napp.py:1\ndef old():\n    return 1\n"))
+        self.assertEqual(client.do.call_count,4)
+
     def test_cli(self):
         with patch("sys.stdin",io.StringIO("/add app.py\n/map\n/quit\n")), redirect_stdout(io.StringIO()) as out:
             self.assertEqual(main(["--repo",str(self.root)]),0)

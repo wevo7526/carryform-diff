@@ -71,6 +71,8 @@ Each selected file gets one proposal with the other selections as references. Us
 
 Only use permitted text. Tracked files can include secrets even after filename filters. Search covers eligible tracked UTF-8 files up to 512 KiB. Paired requests include selected paths and text in local Companion history. Inspect every change. Only Python and JSON get syntax checks. Run project tests separately. `/apply` rewrites reviewed files on disk without staging them in Git. It checks for changed files and attempts rollback if a write fails. Avoid concurrent edits. Keep backups. `/undo` reverses the last batch in the current session if still unchanged. `/discard` clears proposals. `/leave` returns to workflows.
 
+To run a saved local workflow on the current selection, use `/connect`, then `/workflow` to list workflows. Use `/workflow NAME` to inspect the model, inputs and tools for each step. `/run Check the proposed change` sends that instruction and the selected ranges, including pending changes, to Companion. The result is a draft in local history. No file is written. Plain text still starts a plan.
+
 ### Code with Companion
 
 With Companion running, use `carryform-diff tui --code example.py` and enter a fresh pairing code at the hidden prompt. Inside a paired session use `/code example.py`. Each edit streams a draft and shows the validated patch.
