@@ -174,7 +174,7 @@ class ExtendedFeatures(unittest.TestCase):
                 length = int(self.headers.get("Content-Length", "0"))
                 _ = self.rfile.read(length)
                 body = json.dumps({
-                    "choices": [{"message": {"content": json.dumps({"allow": True})}}]
+                    "choices": [{"finish_reason":"stop", "message": {"content": json.dumps({"allow": True})}}]
                 }).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -246,9 +246,20 @@ class ExtendedFeatures(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "malformed"):
                     engine.generate([], {})
             for usage in ([], "bad", {"completion_tokens": -1}, {"completion_tokens": True}, {"completion_tokens": 7}):
-                post.return_value = {"choices":[{"message":{"content":"{}"}}], "usage":usage}
+                post.return_value = {"choices":[{"finish_reason":"stop","message":{"content":"{}"}}], "usage":usage}
                 self.assertEqual(engine.generate([], {})[0], "{}")
                 self.assertEqual(engine.completion_tokens, 7 if usage == {"completion_tokens": 7} else None)
+
+    def test_compat_incomplete_response_and_optional_schema(self):
+        engine = cpu.OpenAICompatEngine("http://127.0.0.1:8000", "test", {})
+        schema = {"type":"object", "properties":{"note":{"type":"string"}}, "additionalProperties":False}
+        with patch.object(engine, "_post") as post:
+            post.return_value = {"choices":[{"finish_reason":"length","message":{"content":"{}"}}]}
+            with self.assertRaisesRegex(RuntimeError, "did not complete"):
+                engine.generate([], schema)
+            self.assertFalse(post.call_args.args[0]["response_format"]["json_schema"]["strict"])
+            self.assertTrue(cpu._strict_compatible(dict(schema, required=["note"])))
+            self.assertFalse(cpu._strict_compatible({"oneOf":[schema]}))
 
     def test_compat_error_does_not_retry_in_a_different_mode(self):
         engine = cpu.OpenAICompatEngine("http://127.0.0.1:8000", "test", {})
@@ -282,6 +293,11 @@ class ExtendedFeatures(unittest.TestCase):
             encoding="utf-8",
         )
 
+        self.assertEqual(ingest._detect_provider({"model":"claude-test","tools":[{"type":"function"}]}, {}), "openai")
+        duplicate = self.tmp / "duplicate.jsonl"
+        duplicate.write_text(log_file.read_text() * 2)
+        with self.assertRaisesRegex(ValueError, "duplicate normalized"):
+            ingest.import_logs(duplicate, self.tmp / "duplicate", owner="ops")
         wf = self.tmp / "imported_wf"
         code, out, err = self.cli("import", log_file, wf, "--owner", "ops-team", "--retain-days", 14)
         self.assertEqual(code, 0, err)
@@ -434,6 +450,13 @@ class ExtendedFeatures(unittest.TestCase):
 
             def do_POST(self):
                 _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                if self.path == "/redirect":
+                    self.send_response(302)
+                    self.send_header("Location", "/elsewhere")
+                    self.end_headers()
+                    return
+                if self.headers.get("Accept-Encoding") != "identity":
+                    return self.send_error(400)
                 resp = json.dumps({"ok": True, "echo": "sk-ant-leakedtoken9999999999"}).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -472,7 +495,8 @@ class ExtendedFeatures(unittest.TestCase):
         def post(target, body=b"", lengths=None):
             conn = HTTPConnection(*proxy.server_address, timeout=10)
             try:
-                conn.putrequest("POST", target)
+                conn.putrequest("POST", target, skip_accept_encoding=True)
+                conn.putheader("Accept-Encoding", "gzip")
                 for value in lengths or [str(len(body))]:
                     conn.putheader("Content-Length", value)
                 conn.endheaders(body)
@@ -487,6 +511,7 @@ class ExtendedFeatures(unittest.TestCase):
         for lengths in (["bad"], ["-1"], ["+3"], ["1", "2"]):
             self.assertEqual(post("/", lengths=lengths), 400)
         self.assertEqual(post("/", lengths=["10485761"]), 413)
+        self.assertEqual(post("/redirect", b"{}"), 302)
 
         def capture(i):
             return post("/v1/messages?key=private", json.dumps({"index": i, "data": "a" * 24000}).encode())
@@ -509,7 +534,7 @@ class ExtendedFeatures(unittest.TestCase):
                 self.assertTrue(json.loads(res.read())["ok"])
                 self.assertEqual(res.headers["X-Carryform-Capture"], "write-failed")
         (cap_dir / "authority.json").write_text("{}")
-        with patch.object(ingest, "urlopen") as upstream:
+        with patch("urllib.request.OpenerDirector.open") as upstream:
             self.assertEqual(post("/v1/messages", b"{}"), 403)
             upstream.assert_not_called()
         self.assertEqual(len((cap_dir / "captured.jsonl").read_text().splitlines()), len(lines))
