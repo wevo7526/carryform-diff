@@ -104,11 +104,11 @@ def _normalize_export_record(raw, index):
         "vertex": {"systemInstruction", "contents", "tools", "toolConfig", "generationConfig"},
     }[provider]
     req = {k: v for k, v in req.items() if k in allowed_req_keys}
-    uid = raw.get("id") or raw.get("trace_id") or f"case-{index:04d}"
-    uid = re.sub(r"[^A-Za-z0-9_.-]", "-", str(uid))[:95]
+    source_id = raw.get("id") or raw.get("trace_id") or f"case-{index:04d}"
+    uid = re.sub(r"[^A-Za-z0-9_.-]", "-", str(source_id))[:95]
     if not uid or not uid[0].isalnum():
         uid = f"c-{uid}"[:95]
-    group = raw.get("group") or raw.get("session_id") or uid
+    group = raw.get("group") or raw.get("session_id") or source_id
     group = re.sub(r"[^A-Za-z0-9_.-]", "-", str(group))[:95]
     if not group or not group[0].isalnum():
         group = f"g-{group}"[:95]
@@ -168,7 +168,9 @@ def import_logs(source_path, dest_dir, *, owner, retain_days=30, provider_overri
         prov, rec = _normalize_export_record(item, idx)
         tool.check(rec["id"] not in ids, f"row {idx}: duplicate normalized case ID")
         ids.add(rec["id"])
-        group = str(item.get("group") or item.get("session_id") or rec["id"])
+        # Compare original labels on both sides, including the implicit case group.
+        group = str(item.get("group") or item.get("session_id") or item.get("id")
+                    or item.get("trace_id") or f"case-{idx:04d}")
         tool.check(groups.setdefault(rec["group"], group) == group, f"row {idx}: conflicting normalized group")
         prov = provider_override or prov
         detected_provider = detected_provider or prov
@@ -570,6 +572,8 @@ def start_shadow_proxy(dest_dir, upstream, *, port=8787, owner="local-operator",
                         except (OSError, ValueError, RecursionError):
                             capture = "write-failed"
 
+            # Preserve the original response status without passing a redirect
+            # destination to clients that could automatically resend credentials.
             self.send_response(status)
             self.send_header("X-Carryform-Capture", capture)
             self.send_header("Content-Type", content_type)
