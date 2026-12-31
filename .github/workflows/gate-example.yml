@@ -1,0 +1,53 @@
+# Example GitHub Actions CI gate: block model, prompt, or quantization swaps when any approved decision regresses.
+# Copy into your repository and provide authorized fixture files under evals/.
+name: Carryform Decision Gate
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  decision-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Exercise the example on a synthetic decision in the CLI repository
+        if: github.repository == 'wevo7526/carryform-diff'
+        run: |
+          python -m pip install --no-deps .
+          mkdir evals
+          echo '{"id":"review-1","fields":{"close":false}}' > evals/approved.jsonl
+          echo '{"id":"review-1","fields":{"close":true}}' > evals/baseline.jsonl
+          cp evals/approved.jsonl evals/candidate.jsonl
+
+      - name: Install Carryform Local in a consuming repository
+        if: github.repository != 'wevo7526/carryform-diff'
+        run: python -m pip install --no-deps git+https://github.com/wevo7526/carryform-diff.git
+
+      - name: Check recorded decisions for regressions (fails when lost > 0)
+        run: |
+          carryform-diff \
+            evals/approved.jsonl \
+            evals/baseline.jsonl \
+            evals/candidate.jsonl \
+            --html readiness.html \
+            --md readiness.md
+
+      - name: Upload offline HTML readiness report
+        if: always() && github.repository == 'wevo7526/carryform-diff'
+        uses: actions/upload-artifact@v4
+        with:
+          name: carryform-readiness-report
+          path: |
+            readiness.html
+            readiness.md
