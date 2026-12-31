@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-labelledby="sp-title sp-desc">
-  <title id="sp-title">Carryform Local: Migrate off Claude. Own your intelligence.</title>
+  <title id="sp-title">Carryform Local: Bring your AI in house.</title>
   <desc id="sp-desc">Offline local AI migration comparator and verifier with zero-dependency core.</desc>
   <rect width="1280" height="640" fill="#FFFFFF"/>
   <rect x="0" y="0" width="1280" height="10" fill="#084732"/>
@@ -8,10 +8,10 @@
     <path d="M43 4H22a20 20 0 1 0 0 40h21M38 12H22a12 12 0 1 0 0 24h16M33 20H22a4 4 0 1 0 0 8h11" transform="translate(7 0) skewX(-11)"/>
   </g>
   <text x="158" y="132" fill="#082F24" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="40" font-weight="700" letter-spacing="-1.6">Carryform <tspan fill="#146548">Local</tspan></text>
-  <text x="72" y="252" fill="#082F24" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="62" font-weight="600" letter-spacing="-2.8">Migrate off Claude.</text>
-  <text x="72" y="324" fill="#084732" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="62" font-weight="600" letter-spacing="-2.8">Own your intelligence.</text>
-  <text x="72" y="396" fill="#455E55" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="24">Verify local open-weights models against human-approved</text>
-  <text x="72" y="430" fill="#455E55" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="24">decisions. Run 100% offline on hardware you own.</text>
+  <text x="72" y="252" fill="#082F24" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="62" font-weight="600" letter-spacing="-2.8">Bring your AI</text>
+  <text x="72" y="324" fill="#084732" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="62" font-weight="600" letter-spacing="-2.8">in house.</text>
+  <text x="72" y="396" fill="#455E55" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="24">Check a local model against the decisions</text>
+  <text x="72" y="430" fill="#455E55" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="24">your team approved.</text>
   <g font-family="Geist Mono,Consolas,monospace" font-size="16" font-weight="600">
     <rect x="72" y="486" width="166" height="42" rx="6" fill="#F2F8F4" stroke="#D6E4DC"/>
     <text x="94" y="513" fill="#084732">MIT LICENSE</text>
