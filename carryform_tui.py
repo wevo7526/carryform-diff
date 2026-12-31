@@ -476,12 +476,28 @@ class Terminal:
             self.direct = self.repo = None
         elif self.repo and key=="/help":
             say(repo.HELP)
+        elif self.repo and not self.direct and key=="/workflow":
+            self.flow = None
+            self.workflow(arg)
+            if arg and not self.flow:
+                raise ValueError("Choose a saved sequence for /run. Use /plan or /review for one step.")
+        elif self.repo and not self.direct and key=="/run":
+            if not self.flow or not self.repo.selected:
+                raise ValueError("Select a saved /workflow NAME and /add files before /run.")
+            self.repo.guard({n:s.original for n,s in self.repo.selected.items()})
+            source = "\n\n".join(filter(None,(arg,self.repo.context())))
+            if len(source)>64000:
+                raise ValueError("Select shorter ranges for this workflow.")
+            say(f"  {self.flow['title']} · {len(self.flow['steps'])} steps · {len(source)} characters")
+            self.run(source)
         elif self.repo and (self.direct or key not in ("/connect","/hardware","/history","/show","/load","/unload")):
             self.repo.command(line,say,self.generate)
         elif key=="/repo":
             if isinstance(self.engine,Recipe) or not arg:
                 raise ValueError("Start a new session with tui --repo PATH.")
             self.repo = repo.Repository(local.local_path(Path(arg)))
+            self.clear()
+            self.task,self.flow = "planning",None
             header("REPOSITORY   /   "+self.repo.root.name)
             say("  Only select authorized text. Model requests include paths and selections in local history.")
             say(repo.HELP)

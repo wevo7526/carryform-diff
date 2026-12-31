@@ -317,6 +317,7 @@ HELP = """
   /add PATH[:START-END]   /drop PATH         Select one range per tracked file
   /context       /check                      Inspect selection and check Python/JSON
   /connect       /plan GOAL  (or type GOAL)  Plan with selected context on this PC
+  /workflow NAME    /run [TASK]              Inspect then run a saved Companion map
   /edit PATH :: TASK                         Propose one change with references
   /implement TASK                            Propose edits for every selected file
   /replace BEFORE => AFTER                   Literal change across the selection
