@@ -1,9 +1,15 @@
-"""A deliberately small subset of the Anthropic Messages tool contract."""
-import json
-import re
+"""Tool contract, JSON Schema validation, multi-tool routing, and multi-turn prompt formatting."""
 from datetime import date, datetime, timedelta, timezone
+import json
+import math
+import re
 
 from carryform_diff import NAME, encode, reject, unique
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$")
+_SUPPORTED_FORMATS = frozenset(("date", "date-time"))
+_SCALAR_KINDS = frozenset(("string", "boolean", "integer", "number", "array"))
 
 
 def parse(text):
@@ -39,7 +45,24 @@ def check(condition, reason):
 
 
 def is_text(value):
-    return isinstance(value, str) and value.strip() and "<|" not in value and "\0" not in value
+    return isinstance(value, str) and bool(value.strip()) and "<|" not in value and "\0" not in value
+
+
+def _field_type(spec):
+    """Return (primary_type, nullable) for a field schema."""
+    raw = spec.get("type")
+    nullable = bool(spec.get("nullable", False))
+    if isinstance(raw, list):
+        check(len(raw) == 2 and "null" in raw, "type array may only pair one JSON type with null")
+        other = [t for t in raw if t != "null"]
+        check(len(other) == 1 and other[0] in _SCALAR_KINDS, "unsupported nullable field type")
+        return other[0], True
+    check(raw in _SCALAR_KINDS, "use string, boolean, integer, number or bounded array")
+    return raw, nullable
+
+
+def _is_finite_num(value):
+    return isinstance(value, (int, float)) and type(value) is not bool and math.isfinite(value)
 
 
 def validate_tool(tool):
@@ -51,90 +74,307 @@ def validate_tool(tool):
           and schema.keys() <= {"type", "properties", "required", "additionalProperties"}
           and schema.get("additionalProperties", False) is False, "expected a closed object schema")
     fields = schema.get("properties")
-    required = schema.get("required")
-    check(isinstance(fields, dict) and 1 <= len(fields) <= 12 and isinstance(required, list)
+    required = schema.get("required", [])
+    check(isinstance(fields, dict) and 1 <= len(fields) <= 16 and isinstance(required, list)
           and all(isinstance(k, str) for k in required)
-          and fields.keys() == set(required) and len(fields) == len(required),
-          "use 1 to 12 distinct required fields")
+          and set(required) <= fields.keys() and len(set(required)) == len(required),
+          "use 1 to 16 distinct fields with valid required names")
     for field, spec in fields.items():
         check(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,47}", field) and isinstance(spec, dict)
               and is_text(spec.get("description", "field")), "invalid field or description")
-        kind = spec.get("type")
-        keys = spec.keys() - {"type", "description"}
-        if kind == "string" and keys == {"enum"}:
-            choices = spec["enum"]
-            check(isinstance(choices, list) and 1 <= len(choices) <= 64
-                  and all(is_text(c) and len(c) <= 96 for c in choices)
-                  and len(set(choices)) == len(choices), "use distinct short string choices")
-        elif kind == "array" and field == "evidence":
-            check(keys == {"items"} and spec["items"] == {"type": "integer"},
-                  "evidence must be an array of line numbers")
-        else:
-            check(kind == "boolean" and not keys, "use string enums, booleans or evidence")
+        kind, _nullable = _field_type(spec)
+        keys = spec.keys() - {"type", "description", "nullable"}
+        if kind == "string":
+            if "enum" in keys:
+                check(keys == {"enum"}, "string enum cannot combine with other constraints")
+                choices = spec["enum"]
+                check(isinstance(choices, list) and 1 <= len(choices) <= 64
+                      and all(is_text(c) and len(c) <= 96 for c in choices)
+                      and len(set(choices)) == len(choices), "use distinct short string choices")
+            else:
+                check(keys <= {"maxLength", "minLength", "pattern", "format"} and bool(keys & {"maxLength", "pattern", "format"}),
+                      "string fields require enum, maxLength, pattern or format")
+                if "maxLength" in spec:
+                    check(type(spec["maxLength"]) is int and 1 <= spec["maxLength"] <= 512,
+                          "maxLength must be an integer between 1 and 512")
+                if "minLength" in spec:
+                    check(type(spec["minLength"]) is int and 0 <= spec["minLength"] <= spec.get("maxLength", 512),
+                          "invalid minLength")
+                if "pattern" in spec:
+                    check(isinstance(spec["pattern"], str) and 1 <= len(spec["pattern"]) <= 200,
+                          "invalid regex pattern")
+                    try:
+                        re.compile(spec["pattern"])
+                    except re.error as exc:
+                        raise ValueError("invalid regex pattern") from exc
+                if "format" in spec:
+                    check(spec["format"] in _SUPPORTED_FORMATS, "format must be date or date-time")
+        elif kind == "boolean":
+            check(not keys, "boolean fields accept no extra constraints")
+        elif kind in ("integer", "number"):
+            check(keys <= {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"},
+                  "numeric fields only support minimum and maximum bounds")
+            for bound in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"):
+                if bound in spec:
+                    val = spec[bound]
+                    check(_is_finite_num(val) and (kind != "integer" or type(val) is int),
+                          f"invalid {bound}")
+            lo = spec.get("minimum", spec.get("exclusiveMinimum"))
+            hi = spec.get("maximum", spec.get("exclusiveMaximum"))
+            if lo is not None and hi is not None:
+                check(lo <= hi, "minimum exceeds maximum")
+        elif kind == "array":
+            check("items" in spec and keys <= {"items", "minItems", "maxItems", "uniqueItems"},
+                  "array fields require items and optional minItems/maxItems")
+            items = spec["items"]
+            check(isinstance(items, dict), "invalid array items schema")
+            if field == "evidence" and items == {"type": "integer"}:
+                pass
+            else:
+                item_keys = items.keys() - {"type", "description"}
+                check(items.get("type") == "string", "bounded arrays must hold strings, enums, or evidence line integers")
+                if "enum" in item_keys:
+                    check(item_keys == {"enum"}, "array enum items cannot combine with other constraints")
+                    choices = items["enum"]
+                    check(isinstance(choices, list) and 1 <= len(choices) <= 64
+                          and all(is_text(c) and len(c) <= 96 for c in choices)
+                          and len(set(choices)) == len(choices), "use distinct short string choices in array")
+                else:
+                    check(item_keys <= {"maxLength", "minLength", "pattern", "format"},
+                          "unsupported array item constraints")
+                if "maxItems" in spec:
+                    check(type(spec["maxItems"]) is int and 1 <= spec["maxItems"] <= 32,
+                          "maxItems must be between 1 and 32")
+                if "minItems" in spec:
+                    check(type(spec["minItems"]) is int and 0 <= spec["minItems"] <= spec.get("maxItems", 32),
+                          "invalid minItems")
 
 
-def request_parts(request):
+def validate_tools(tools):
+    check(isinstance(tools, list) and 1 <= len(tools) <= 16, "use 1 to 16 tools")
+    names = set()
+    for t in tools:
+        validate_tool(t)
+        check(t["name"] not in names, "duplicate tool name")
+        names.add(t["name"])
+
+
+def is_multi_tool(contract):
+    return "tools" in contract and isinstance(contract["tools"], list) and len(contract["tools"]) > 1
+
+
+def contract_tools(contract):
+    if is_multi_tool(contract):
+        return contract["tools"]
+    return [contract["tool"]]
+
+
+def _extract_anthropic_text(content):
+    if isinstance(content, str):
+        check(is_text(content), "expected nonempty plain message text")
+        return content
+    check(isinstance(content, list) and len(content) >= 1
+          and all(isinstance(b, dict) and b.keys() == {"type", "text"} and b["type"] == "text"
+                  and is_text(b["text"]) for b in content),
+          "expected plain text blocks")
+    return "\n".join(b["text"] for b in content)
+
+
+def _format_turns_text(turns):
+    if len(turns) == 1:
+        return turns[0][1]
+    return "\n".join(f"[{role}] {body}" for role, body in turns)
+
+
+def _validate_turns(turns):
+    check(isinstance(turns, list) and 1 <= len(turns) <= 24, "expected 1 to 24 conversation turns")
+    check(turns[-1][0] == "user", "conversation must end with a user message")
+    for role, body in turns:
+        check(role in ("user", "assistant") and is_text(body), "expected plain user or assistant text")
+    return turns
+
+
+def request_turns(request):
+    """Parse an Anthropic Messages request and return (contract, text, turns)."""
     check(isinstance(request, dict) and request.keys() <= {
         "model", "system", "tools", "tool_choice", "messages", "max_tokens", "temperature",
-    }, "unsupported request, use a single text turn with one tool")
+    }, "unsupported request, use plain text turns with 1 to 16 forced tools")
     model = request.get("model")
     check(isinstance(model, str) and model.startswith("claude-") and NAME.fullmatch(model),
           "expected Claude model ID")
     tools = request.get("tools")
-    check(isinstance(tools, list) and len(tools) == 1, "expected one tool")
-    tool = tools[0]
-    validate_tool(tool)
-    check(request.get("tool_choice") in ({"type": "tool", "name": tool["name"]}, {"type": "any"}),
-          "expected a forced tool call")
+    validate_tools(tools)
+    choice = request.get("tool_choice")
+    if len(tools) == 1:
+        tool = tools[0]
+        check(choice in ({"type": "tool", "name": tool["name"]}, {"type": "any"}),
+              "expected a forced tool call")
+    else:
+        allowed_choices = ({"type": "any"}, *({"type": "tool", "name": t["name"]} for t in tools))
+        check(choice in allowed_choices, "expected tool_choice 'any' or a named tool")
+    if choice["type"] == "tool":
+        tools = [item for item in tools if item["name"] == choice["name"]]
     system = request.get("system", "")
+    if isinstance(system, list):
+        system = _extract_anthropic_text(system)
     check(system == "" or is_text(system), "use plain system text")
     messages = request.get("messages")
-    check(isinstance(messages, list) and len(messages) == 1 and isinstance(messages[0], dict)
-          and messages[0].keys() == {"role", "content"} and messages[0]["role"] == "user",
-          "expected one user message")
-    text = messages[0]["content"]
-    if isinstance(text, list) and len(text) == 1 and isinstance(text[0], dict):
-        check(text[0].keys() == {"type", "text"} and text[0]["type"] == "text",
-              "expected one text block")
-        text = text[0]["text"]
-    check(is_text(text), "expected nonempty plain user text")
-    return {"system": system, "tool": tool}, text
+    check(isinstance(messages, list) and 1 <= len(messages) <= 24
+          and all(isinstance(m, dict) and m.keys() == {"role", "content"} for m in messages),
+          "expected 1 to 24 messages with role and content")
+    turns = _validate_turns([(m["role"], _extract_anthropic_text(m["content"])) for m in messages])
+    contract = {"system": system, "tool": tools[0]} if len(tools) == 1 else {"system": system, "tools": tools}
+    return contract, _format_turns_text(turns), turns
 
 
-def source_fields(response, name):
+def request_parts(request):
+    contract, text, _turns = request_turns(request)
+    return contract, text
+
+
+def source_fields(response, name_or_names):
     check(isinstance(response, dict) and response.get("role") == "assistant"
           and response.get("stop_reason") == "tool_use", "incomplete Claude tool response")
     blocks = response.get("content")
     check(isinstance(blocks, list) and all(isinstance(b, dict)
           and b.get("type") in ("text", "tool_use") for b in blocks), "unexpected Claude block")
     calls = [b for b in blocks if b["type"] == "tool_use"]
-    check(len(calls) == 1 and calls[0].get("name") == name
-          and isinstance(calls[0].get("input"), dict), "expected one matching Claude tool input")
-    return calls[0]["input"]
+    check(len(calls) == 1 and isinstance(calls[0].get("input"), dict),
+          "expected one matching Claude tool input")
+    call = calls[0]
+    if isinstance(name_or_names, str):
+        check(call.get("name") == name_or_names, "expected one matching Claude tool input")
+        return call["input"]
+    check(call.get("name") in name_or_names, "selected tool outside declared tools")
+    return {"tool": call["name"], "arguments": call["input"]}
 
 
-def validate_fields(fields, tool, text, cite=None):
-    props = tool["input_schema"]["properties"]
-    check(isinstance(fields, dict) and fields.keys() == props.keys(), "missing or extra field")
-    for key, spec in props.items():
-        value = fields[key]
-        if spec["type"] == "boolean":
-            check(type(value) is bool, "expected boolean")
-        elif spec["type"] == "string":
-            check(value in spec["enum"], "value outside enum")
+def _validate_scalar(key, value, spec, text):
+    kind, nullable = _field_type(spec)
+    if value is None:
+        check(nullable, f"{key} cannot be null")
+        return
+    if kind == "boolean":
+        check(type(value) is bool, f"expected boolean for {key}")
+    elif kind == "string":
+        check(isinstance(value, str), f"expected string for {key}")
+        if "enum" in spec:
+            check(value in spec["enum"], f"value outside enum for {key}")
         else:
+            if "minLength" in spec:
+                check(len(value) >= spec["minLength"], f"{key} shorter than minLength")
+            if "maxLength" in spec:
+                check(len(value) <= spec["maxLength"], f"{key} exceeds maxLength")
+            if "pattern" in spec:
+                check(re.search(spec["pattern"], value) is not None, f"{key} does not match pattern")
+            if spec.get("format") == "date":
+                check(_DATE_RE.fullmatch(value) is not None, f"{key} must be YYYY-MM-DD")
+                date.fromisoformat(value)
+            elif spec.get("format") == "date-time":
+                check(_DATETIME_RE.fullmatch(value) is not None, f"{key} must be ISO-8601 date-time")
+    elif kind == "integer":
+        check(type(value) is int, f"expected integer for {key}")
+        if "minimum" in spec:
+            check(value >= spec["minimum"], f"{key} below minimum")
+        if "maximum" in spec:
+            check(value <= spec["maximum"], f"{key} above maximum")
+        if "exclusiveMinimum" in spec:
+            check(value > spec["exclusiveMinimum"], f"{key} at or below exclusiveMinimum")
+        if "exclusiveMaximum" in spec:
+            check(value < spec["exclusiveMaximum"], f"{key} at or above exclusiveMaximum")
+    elif kind == "number":
+        check(_is_finite_num(value), f"expected finite number for {key}")
+        if "minimum" in spec:
+            check(value >= spec["minimum"], f"{key} below minimum")
+        if "maximum" in spec:
+            check(value <= spec["maximum"], f"{key} above maximum")
+        if "exclusiveMinimum" in spec:
+            check(value > spec["exclusiveMinimum"], f"{key} at or below exclusiveMinimum")
+        if "exclusiveMaximum" in spec:
+            check(value < spec["exclusiveMaximum"], f"{key} at or above exclusiveMaximum")
+    elif kind == "array":
+        items = spec["items"]
+        if key == "evidence" and items == {"type": "integer"}:
             lines = text.splitlines()
             check(isinstance(value, list) and all(type(i) is int and 1 <= i <= len(lines)
-                  and lines[i-1].strip() for i in value) and len(set(value)) == len(value),
+                  and lines[i - 1].strip() for i in value) and len(set(value)) == len(value),
                   "invalid evidence line number")
+        else:
+            check(isinstance(value, list), f"expected array for {key}")
+            if "minItems" in spec:
+                check(len(value) >= spec["minItems"], f"{key} has too few items")
+            if "maxItems" in spec:
+                check(len(value) <= spec["maxItems"], f"{key} exceeds maxItems")
+            for item in value:
+                _validate_scalar(f"{key}[]", item, items, text)
+            if spec.get("uniqueItems"):
+                check(len(set(value)) == len(value), f"duplicate items in {key}")
+
+
+def validate_fields(fields, tool_or_contract, text, cite=None):
+    if isinstance(tool_or_contract, dict) and "tools" in tool_or_contract:
+        check(isinstance(fields, dict) and fields.keys() == {"tool", "arguments"},
+              "multi-tool output requires 'tool' and 'arguments'")
+        by_name = {t["name"]: t for t in tool_or_contract["tools"]}
+        name = fields["tool"]
+        check(name in by_name, f"unknown tool {name!r}")
+        validate_fields(fields["arguments"], by_name[name], text, cite)
+        return
+    tool = tool_or_contract["tool"] if "tool" in tool_or_contract and "input_schema" not in tool_or_contract else tool_or_contract
+    schema = tool["input_schema"]
+    props = schema["properties"]
+    required = set(schema.get("required", list(props)))
+    check(isinstance(fields, dict) and required <= fields.keys() <= props.keys(),
+          "missing or extra field")
+    for key, value in fields.items():
+        _validate_scalar(key, value, props[key], text)
     if cite:
+        check(cite in fields and "evidence" in fields, "citation rule requires cited field and evidence")
         check(len(fields["evidence"]) == int(fields[cite] != "unknown"),
               "expected one citation for a known value, none for unknown")
 
 
+def _normalize_schema_for_grammar(schema):
+    """Translate nullable: true into standard JSON Schema union type for LlamaGrammar."""
+    if not isinstance(schema, dict):
+        return schema
+    out = {}
+    for k, v in schema.items():
+        if k == "nullable":
+            continue
+        if k == "properties" and isinstance(v, dict):
+            out[k] = {pk: _normalize_schema_for_grammar(pv) for pk, pv in v.items()}
+        elif k == "items" and isinstance(v, dict):
+            out[k] = _normalize_schema_for_grammar(v)
+        else:
+            out[k] = v
+    if schema.get("nullable") is True and isinstance(out.get("type"), str):
+        out["type"] = [out["type"], "null"]
+    if out.get("format") == "date" and "pattern" not in out:
+        out = {k: v for k, v in out.items() if k != "format"}
+        out["pattern"] = r"^\d{4}-\d{2}-\d{2}$"
+    elif out.get("format") == "date-time" and "pattern" not in out:
+        out = {k: v for k, v in out.items() if k != "format"}
+        out["pattern"] = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
+    return out
+
+
 def output_schema(task, text):
-    """Compile an explicit citation rule into two disjoint sets of allowed arguments."""
-    schema = task["tool"]["input_schema"]
+    """Compile the tool contract (including optional citation rule or multi-tool routing) to JSON Schema."""
+    if is_multi_tool(task):
+        branches = []
+        for t in task["tools"]:
+            branches.append({
+                "type": "object",
+                "properties": {
+                    "tool": {"const": t["name"]},
+                    "arguments": _normalize_schema_for_grammar(t["input_schema"]),
+                },
+                "required": ["tool", "arguments"],
+                "additionalProperties": False,
+            })
+        return {"oneOf": branches}
+    schema = _normalize_schema_for_grammar(task["tool"]["input_schema"])
     cite = task.get("cite")
     if not cite:
         return schema
@@ -155,14 +395,66 @@ def output_schema(task, text):
     return {"oneOf": branches}
 
 
+def _describe_field(key, spec, required_set):
+    kind, nullable = _field_type(spec)
+    if kind == "boolean":
+        desc = "true or false"
+    elif kind == "string":
+        if "enum" in spec:
+            desc = " | ".join(spec["enum"])
+        else:
+            parts = ["string"]
+            if "format" in spec:
+                parts.append(spec["format"])
+            if "maxLength" in spec:
+                parts.append(f"max {spec['maxLength']} chars")
+            desc = ", ".join(parts)
+    elif kind in ("integer", "number"):
+        parts = [kind]
+        if "minimum" in spec:
+            parts.append(f">= {spec['minimum']}")
+        if "maximum" in spec:
+            parts.append(f"<= {spec['maximum']}")
+        desc = " ".join(parts)
+    elif kind == "array":
+        if key == "evidence" and spec["items"] == {"type": "integer"}:
+            desc = "array of 1-based line numbers"
+        elif "enum" in spec["items"]:
+            desc = "array of [" + " | ".join(spec["items"]["enum"]) + "]"
+        else:
+            desc = "array of strings"
+        if "maxItems" in spec:
+            desc += f", max {spec['maxItems']}"
+    else:
+        desc = kind
+    if nullable:
+        desc += " | null"
+    if key not in required_set:
+        desc += " (optional)"
+    return desc
+
+
 def prompt(contract, examples):
+    if is_multi_tool(contract):
+        lines = [
+            contract["system"],
+            'Return only a JSON object {"tool": "<name>", "arguments": {...}} choosing one tool:',
+        ]
+        for t in contract["tools"]:
+            lines.append(f"Tool {t['name']}: {t.get('description', '')}")
+            req = set(t["input_schema"].get("required", []))
+            for key, spec in t["input_schema"]["properties"].items():
+                lines.append(f"  - {key} ({_describe_field(key, spec, req)}) {spec.get('description', '')}")
+        for example in examples:
+            lines.append("Input: " + example["text"])
+            lines.append("Output: " + json.dumps(example["approved"]))
+        return "\n".join(lines)
     tool = contract["tool"]
+    req = set(tool["input_schema"].get("required", list(tool["input_schema"]["properties"])))
     lines = [contract["system"], tool.get("description", ""),
              f"Return only the JSON arguments for {tool['name']}. Required fields:"]
     for key, spec in tool["input_schema"]["properties"].items():
-        options = {"boolean": "true or false", "array": "array of 1-based line numbers"}
-        kind = options.get(spec["type"]) or " | ".join(spec["enum"])
-        lines.append(f"- {key} ({kind}) {spec.get('description', '')}")
+        lines.append(f"- {key} ({_describe_field(key, spec, req)}) {spec.get('description', '')}")
     for example in examples:
         lines.append("Input: " + example["text"])
         lines.append("Output: " + json.dumps(example["approved"]))
@@ -172,24 +464,31 @@ def prompt(contract, examples):
 def validate_examples(examples, contract):
     check(isinstance(examples, list) and len(examples) <= 8, "use at most eight examples")
     seen = set()
+    target = contract if is_multi_tool(contract) else contract["tool"]
     for example in examples:
         check(isinstance(example, dict) and example.keys() == {"text", "approved"}
               and is_text(example["text"]), "expected example text and approved fields")
         text = example["text"]
         check(text.strip() not in seen, "duplicate example")
         seen.add(text.strip())
-        validate_fields(example["approved"], contract["tool"], text, contract.get("cite"))
+        validate_fields(example["approved"], target, text, contract.get("cite"))
     return seen
 
 
 def read_cases(root, contract, excluded, provider="anthropic"):
-    from carryform_sources import read_request, read_response
+    from carryform_sources import read_request_turns, read_response
 
     cases = {}
     repeats = {}
     source = None
+    multi = is_multi_tool(contract)
+    expected_names = {t["name"] for t in contract_tools(contract)} if multi else contract["tool"]["name"]
+    target = contract if multi else contract["tool"]
+
     with (root / "cases.jsonl").open(encoding="utf-8-sig") as stream:
         for n, line in enumerate(stream, 1):
+            if not line.strip():
+                continue
             try:
                 row = parse(line)
                 check(isinstance(row, dict) and row.keys() - {"group"} == {"id", "request", "response", "approved"},
@@ -198,19 +497,26 @@ def read_cases(root, contract, excluded, provider="anthropic"):
                 check(isinstance(uid, str) and NAME.fullmatch(uid) and uid not in cases, "invalid or repeated ID")
                 group = row.get("group", uid)
                 check(isinstance(group, str) and NAME.fullmatch(group), "invalid group")
-                task, text = read_request(provider, row["request"])
-                check(task["tool"] == contract["tool"] and task["system"] == contract["system"],
+                task, text, turns = read_request_turns(provider, row["request"])
+                check(contract_tools(task) == contract_tools(contract) and task["system"] == contract["system"],
                       "tool or system changed since fit")
                 check(text.strip() not in excluded, "replay input appears in fit examples")
                 check(repeats.setdefault(text.strip(), group) == group,
                       "place repeated inputs in the same group")
-                model, observed = read_response(provider, row["request"], row["response"], task["tool"]["name"])
+                model, observed = read_response(provider, row["request"], row["response"], expected_names)
                 check(model == (source or model), "use one matching source model revision")
                 source = model
-                check(observed.keys() <= task["tool"]["input_schema"]["properties"].keys(),
-                      "unexpected source field")
-                validate_fields(row["approved"], task["tool"], text, contract.get("cite"))
-                cases[uid] = (text, observed, row["approved"], group)
+                if multi:
+                    check(isinstance(observed, dict) and observed.keys() == {"tool", "arguments"},
+                          "unexpected multi-tool source response")
+                else:
+                    check(observed.keys() <= task["tool"]["input_schema"]["properties"].keys(),
+                          "unexpected source field")
+                validate_fields(row["approved"], target, text, contract.get("cite"))
+                if len(turns) > 1:
+                    cases[uid] = (text, observed, row["approved"], group, turns)
+                else:
+                    cases[uid] = (text, observed, row["approved"], group)
             except ValueError as exc:
                 raise ValueError(f"cases.jsonl line {n}: {exc}") from exc
     check(cases, "no replay cases")

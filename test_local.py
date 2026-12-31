@@ -44,12 +44,51 @@ class LocalWorkflow(unittest.TestCase):
         code, _, err = self.cli("fit", self.root, self.key, self.model, "--examples", "--cite", "recovery")
         self.assertEqual(code, 0, err)
 
+    def test_gpu_requirement_is_preserved(self):
+        with patch.object(cpu, "detect_device", return_value=dict(device="cuda", vram_mib=4096, accelerator="test")):
+            self.assertEqual(self.cli("fit", self.root, self.key, self.model, "--device", "cuda")[0], 0)
+            import carryform_local as local
+            import carryform_tool as tool
+            local.reopen(self.root, tool.authorize(self.root, "replay"))
+            self.assertEqual(cpu.Engine.call_args.args[1]["device_requested"], "cuda")
+            with self.assertRaisesRegex(ValueError, "offload"):
+                cpu.plan(self.key, 4096, 2, device="cuda", gpu_layers=0)
+
+    def test_zero_layer_auto_fit_records_cpu_and_reopens(self):
+        import carryform_local as local
+        import carryform_tool as tool
+        for gpu in ("metal", "cuda"):
+            with patch.object(cpu, "detect_device", return_value=dict(device=gpu, vram_mib=4096)):
+                profile = cpu.plan(self.key, 4096, 2, device="auto", gpu_layers=0)
+                self.assertEqual((profile["device"], profile["gpu_layers"]), ("cpu", 0))
+        with patch.object(cpu, "detect_device", return_value=dict(device="metal", vram_mib=4096)):
+            self.assertEqual(self.cli("fit", self.root, self.key, self.model, "--gpu-layers", 0)[0], 0)
+            authority = tool.authorize(self.root, "replay")
+            _, recipe, _, _ = local.reopen(self.root, authority)
+            self.assertEqual(recipe["device"], "cpu")
+            recipe["device"] = "metal"
+            (self.root / "local.json").write_text(json.dumps({"id":local.fingerprint(recipe), "recipe":recipe}))
+            local.reopen(self.root, authority)
+            self.assertEqual(cpu.Engine.call_args.args[1]["device_requested"], "cpu")
+            with self.assertRaisesRegex(ValueError, "offload"):
+                local.reopen(self.root, authority, device_override="metal")
+
+    def test_compat_budgets(self):
+        args = ("fit", self.root, self.key, "--backend", "openai-compat", "--endpoint",
+                "http://127.0.0.1:8000", "--model-name", "test")
+        for limit in (15, 4097):
+            self.assertIn("16 and 4096", self.cli(*args, "--max-output-tokens", limit)[2])
+        self.assertIn("exceeds", self.cli(*args, "--context", 512, "--max-output-tokens", 500)[2])
+        self.assertFalse((self.root / "local.json").exists())
+        self.assertEqual(self.cli(*args, "--context", 4096)[0], 0)
+
     def test_catalog_without_weights(self):
         code, out, err = self.cli("plan", "--context", 1024, "--budget-mib", 2000)
         self.assertEqual(code, 0, err)
         rows = json.loads(out)["candidates"]
         self.assertEqual([r["target"] for r in rows], list(cpu.TARGETS))
-        self.assertEqual([r["fits"] for r in rows], [True, False, False])
+        self.assertEqual([r["fits"] for r in rows], [True] + [False] * (len(cpu.TARGETS) - 1))
+        self.assertTrue(all(not r["verified_hash"] for r in rows[4:]))
         cpu.host.assert_called_once()
         self.assertEqual(self.cli("plan", "--budget-mib", 1)[0], 2)
         self.engine.generate.assert_not_called()
@@ -75,6 +114,8 @@ class LocalWorkflow(unittest.TestCase):
         self.assertIn("duplicate replay", self.cli("optimize", *trial, *trial, *limits)[2])
         path = self.root / "replay.json"
         report = json.loads(path.read_text())
+        draw = report["report"]["observations"][0]
+        self.assertEqual((draw["seed"], draw["status"], draw["tokens"]), (42, "valid", None))
         report["report"]["peak_mib"] += 1
         path.write_text(json.dumps(report))
         self.assertIn("changed replay", self.cli("optimize", *trial, *limits)[2])
@@ -89,6 +130,19 @@ class LocalWorkflow(unittest.TestCase):
         self.assertIn("SHA-256", self.cli("replay", self.root)[2])
         self.model.unlink()
         self.assertIn("missing", self.cli("replay", self.root)[2])
+        self.engine.generate.assert_not_called()
+
+    def test_handoff_has_no_source_or_permissions(self):
+        self.fit()
+        code, body, err = self.cli("handoff", self.root)
+        self.assertEqual(code, 0, err)
+        record = json.loads(body)
+        self.assertFalse(record["production_approved"])
+        self.assertEqual(record, json.loads((self.root / "handoff.json").read_text()))
+        self.assertFalse({"owner","model","examples","contract","uses"} & record.keys())
+        self.assertEqual(self.cli("handoff", self.root)[0], 2)
+        self.model.write_bytes(b"oops")
+        self.assertIn("SHA-256", self.cli("handoff", self.root)[2])
         self.engine.generate.assert_not_called()
 
     def test_replay_uses_reviews_and_no_source_answers_in_prompt(self):

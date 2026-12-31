@@ -1,0 +1,22 @@
+name: PR routing
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+permissions: {}
+jobs:
+  route:
+    name: Check PR route
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require features into dev and dev into main
+        env:
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          if [[ "$GITHUB_BASE_REF" == main && "$GITHUB_HEAD_REF" == dev && "$SAME_REPO" == true ]]; then
+            exit 0
+          fi
+          if [[ "$GITHUB_BASE_REF" == dev && "$GITHUB_HEAD_REF" != main && "$GITHUB_HEAD_REF" != dev ]]; then
+            exit 0
+          fi
+          echo "::error::Open feature PRs against dev. Only this repository's dev branch can target main."
+          exit 1
