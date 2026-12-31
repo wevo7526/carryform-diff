@@ -5,6 +5,7 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -13,7 +14,7 @@ import threading
 from uuid import uuid4
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler as URLProxyHandler, Request, build_opener
 
 import carryform_sources as sources
 import carryform_tool as tool
@@ -64,8 +65,6 @@ def _detect_provider(req, resp):
             return "bedrock"
         if "contents" in req and "toolConfig" in req:
             return "vertex"
-        if isinstance(req.get("model"), str) and req["model"].startswith("claude-"):
-            return "anthropic"
         if isinstance(req.get("tools"), list) and req["tools"]:
             first = req["tools"][0]
             if isinstance(first, dict) and "input_schema" in first:
@@ -108,11 +107,11 @@ def _normalize_export_record(raw, index):
     uid = raw.get("id") or raw.get("trace_id") or f"case-{index:04d}"
     uid = re.sub(r"[^A-Za-z0-9_.-]", "-", str(uid))[:95]
     if not uid or not uid[0].isalnum():
-        uid = f"c-{uid}"
+        uid = f"c-{uid}"[:95]
     group = raw.get("group") or raw.get("session_id") or uid
     group = re.sub(r"[^A-Za-z0-9_.-]", "-", str(group))[:95]
     if not group or not group[0].isalnum():
-        group = f"g-{group}"
+        group = f"g-{group}"[:95]
     approved = raw.get("approved")
     return provider, {"id": uid, "group": group, "request": req, "response": resp, "approved": approved}
 
@@ -164,8 +163,13 @@ def import_logs(source_path, dest_dir, *, owner, retain_days=30, provider_overri
     first_request = None
     contract = None
 
+    ids, groups = set(), {}
     for idx, item in enumerate(raw_rows, 1):
         prov, rec = _normalize_export_record(item, idx)
+        tool.check(rec["id"] not in ids, f"row {idx}: duplicate normalized case ID")
+        ids.add(rec["id"])
+        group = str(item.get("group") or item.get("session_id") or rec["id"])
+        tool.check(groups.setdefault(rec["group"], group) == group, f"row {idx}: conflicting normalized group")
         prov = provider_override or prov
         detected_provider = detected_provider or prov
         tool.check(prov == detected_provider, "mixed providers in one import")
@@ -359,7 +363,10 @@ def generate_signing_key(private_path):
         encryption_algorithm=serialization.NoEncryption(),
     )
     private_path.parent.mkdir(parents=True, exist_ok=True)
-    private_path.write_bytes(pem)
+    with open(
+        private_path, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)
+    ) as key_file:
+        key_file.write(pem)
     pub_path = private_path.with_suffix(".pub.hex")
     pub_path.write_text(pub_raw.hex() + "\n", encoding="utf-8")
     return {
@@ -475,6 +482,13 @@ def start_shadow_proxy(dest_dir, upstream, *, port=8787, owner="local-operator",
     capture_lock = threading.Lock()
     base_url = upstream.rstrip("/")
 
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+
+    # Forward only to the configured endpoint. Never replay a credentialed POST.
+    upstream_client = build_opener(URLProxyHandler({}), NoRedirect())
+
     class ProxyHandler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             return None
@@ -505,18 +519,22 @@ def start_shadow_proxy(dest_dir, upstream, *, port=8787, owner="local-operator",
                 return self.send_error(400, "Incomplete body")
             fwd_headers = {
                 k: v for k, v in self.headers.items()
-                if k.lower() not in ("host", "content-length", "connection")
+                if k.lower() not in ("host", "content-length", "connection", "proxy-authorization", "accept-encoding")
             }
+            fwd_headers["Accept-Encoding"] = "identity"
             req = Request(base_url + self.path, data=raw_body, headers=fwd_headers, method="POST")
             try:
-                with urlopen(req, timeout=120) as resp:
+                with upstream_client.open(req, timeout=120) as resp:
                     status = resp.status
                     resp_body = resp.read()
                     content_type = resp.headers.get("Content-Type", "application/json")
+                    encoding = resp.headers.get("Content-Encoding")
             except HTTPError as err:
-                status = err.code
-                resp_body = err.read()
-                content_type = err.headers.get("Content-Type", "application/json")
+                with err:
+                    status = err.code
+                    resp_body = err.read()
+                    content_type = err.headers.get("Content-Type", "application/json")
+                    encoding = err.headers.get("Content-Encoding")
             except URLError as exc:
                 self.send_response(502)
                 self.end_headers()
@@ -555,6 +573,8 @@ def start_shadow_proxy(dest_dir, upstream, *, port=8787, owner="local-operator",
             self.send_response(status)
             self.send_header("X-Carryform-Capture", capture)
             self.send_header("Content-Type", content_type)
+            if encoding:
+                self.send_header("Content-Encoding", encoding)
             self.send_header("Content-Length", str(len(resp_body)))
             self.end_headers()
             self.wfile.write(resp_body)

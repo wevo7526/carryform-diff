@@ -296,7 +296,8 @@ def fit(args, authority):
         json.dump({"recipe": recipe, "id": identity}, stream, indent=2)
         stream.write("\n")
     return {
-        **profile, "status": "fitted", "recipe_id": identity, "examples": len(examples),
+        **profile, "device": recipe["device"], "gpu_layers": recipe["gpu_layers"],
+        "status": "fitted", "recipe_id": identity, "examples": len(examples),
         "example_format": example_format, "backend": backend,
         "unpinned_weights": backend == "openai-compat",
         "request_tokens": count, "reserved_output_tokens": args.max_output_tokens,

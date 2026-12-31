@@ -691,6 +691,18 @@ def validate_loopback_endpoint(endpoint):
     return endpoint.rstrip("/")
 
 
+def _strict_compatible(schema):
+    """Use strict output only for closed objects with all properties required."""
+    if not isinstance(schema, dict) or "oneOf" in schema:
+        return False
+    if schema.get("type") == "object":
+        fields = schema.get("properties", {})
+        return (schema.get("additionalProperties") is False
+                and set(fields) == set(schema.get("required", []))
+                and all(_strict_compatible(field) for field in fields.values()))
+    return "items" not in schema or _strict_compatible(schema["items"])
+
+
 class OpenAICompatEngine:
     """Optional loopback-only OpenAI-compatible runtime backend (Ollama, llama-server, vLLM, LM Studio).
 
@@ -763,7 +775,7 @@ class OpenAICompatEngine:
             "max_tokens": limit,
             "response_format": {
                 "type": "json_schema",
-                "json_schema": {"name": "carryform_decision", "strict": True, "schema": schema},
+                "json_schema": {"name": "carryform_decision", "strict": _strict_compatible(schema), "schema": schema},
             },
         }
         body = self._post(payload)
@@ -776,6 +788,8 @@ class OpenAICompatEngine:
             self.completion_tokens = count
         try:
             choice = body["choices"][0]
+            if choice["finish_reason"] != "stop":
+                raise RuntimeError("local generation did not complete")
             content = choice["message"]["content"]
             if not isinstance(content, str) or not content.strip():
                 raise RuntimeError("empty local server response")
