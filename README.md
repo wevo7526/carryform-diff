@@ -46,6 +46,45 @@ From the checkout, run `python carryform_diff.py tui`. For the `carryform-diff` 
 
 With a [fitted recipe](#local-models), start `carryform-diff tui private/coding`. Use `/load` to keep the model in memory, enter a task, inspect its proposal, then `/save proposal.json` or `/unload`. The terminal never executes a proposal. Use `/replay` to test the original recipe settings. Session overrides are excluded.
 
+### Work with a repository
+
+Start `carryform-diff tui --repo .` in a trusted Git checkout. Browse the working tree and choose what the model can read. For example, use these commands with your own tracked paths.
+
+```text
+/tree src
+/map
+/find calculate_total
+/read src/cart.py:4-20
+/add src/cart.py:4-20
+/add tests/test_cart.py
+/context
+/connect
+/plan How should we handle an empty cart?
+/implement Return zero for empty carts and cover it in tests
+/diff
+/check
+/review
+/apply
+```
+
+Each selected file gets one proposal with the other selections as references. Use `/edit src/cart.py :: handle empty carts` for one target. Keep selections small. Paired edits use Python and require a loaded model. For other languages, start directly with an existing verified GGUF and the local extra, e.g. `carryform-diff tui --repo . --model models/olmo.gguf --target olmo2-1b-q4`. Direct mode uses CPU and a 2,048-token context. Without a model, `/replace old_name => new_name` stages a literal substitution across all selections.
+
+Only use permitted text. Tracked files can include secrets even after filename filters. Search covers eligible tracked UTF-8 files up to 512 KiB. Paired requests include selected paths and text in local Companion history. Inspect every change. Only Python and JSON get syntax checks. Run project tests separately. `/apply` rewrites reviewed files on disk without staging them in Git. It checks for changed files and attempts rollback if a write fails. Avoid concurrent edits. Keep backups. `/undo` reverses the last batch in the current session if still unchanged. `/discard` clears proposals. `/leave` returns to workflows.
+
+### Code with Companion
+
+With Companion running, use `carryform-diff tui --code example.py` and enter a fresh pairing code at the hidden prompt. Inside a paired session use `/code example.py`. Each edit streams a draft and shows the validated patch.
+
+```text
+/review Check the boundary condition
+Handle an empty list without changing the function signature
+/diff
+/accept
+/status
+```
+
+`/accept` saves a Companion revision and uses it for the next turn. `/discard` keeps the previous source. Use `/history` and `/resume ID` to reopen a Python edit. The file on disk stays untouched. Export with `/save NEW_PATH`. The terminal never executes generated code.
+
 <details>
 <summary>Pair with Carryform Companion (optional preview)</summary>
 
