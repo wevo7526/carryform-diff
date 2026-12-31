@@ -54,3 +54,4 @@ carryform_fonts = ["*.woff2", "*-LICENSE.txt"]
 Homepage = "https://carryform.co/"
 Repository = "https://github.com/wevo7526/carryform-diff"
 Issues = "https://github.com/wevo7526/carryform-diff/issues"
+Documentation = "https://github.com/wevo7526/carryform-diff/blob/main/WORKFLOW.md"
