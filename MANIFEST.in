@@ -1,6 +1,6 @@
 include WORKFLOW.md SOURCES.md CONTRIBUTING.md CHANGELOG.md
 include assets/*.svg
 recursive-include carryform_fonts *.woff2 *.txt
-include test_diff.py test_local.py test_migration.py test_extended.py
+include test_diff.py test_local.py test_migration.py test_extended.py test_tui.py
 prune private
 global-exclude *.gguf *.jsonl *.env *.tar.gz *.pem

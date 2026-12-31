@@ -8,11 +8,11 @@
 </p>
 
 <p align="center">
-  <a href="#10-second-quickstart"><strong>Quickstart</strong></a> &nbsp;·&nbsp;
-  <a href="#bring-your-saved-api-calls">Saved API formats</a> &nbsp;·&nbsp;
-  <a href="#real-world-claude-migration-3-steps">Real traffic workflow</a> &nbsp;·&nbsp;
-  <a href="#install-by-platform">Install</a> &nbsp;·&nbsp;
-  <a href="#hold-to-pass-a-real-local-run">Verified run</a> &nbsp;·&nbsp;
+  <a href="#10-second-quickstart"><strong>Quickstart</strong></a> &nbsp;Â·&nbsp;
+  <a href="#bring-your-saved-api-calls">Saved API formats</a> &nbsp;Â·&nbsp;
+  <a href="#real-world-claude-migration-3-steps">Real traffic workflow</a> &nbsp;Â·&nbsp;
+  <a href="#install-by-platform">Install</a> &nbsp;Â·&nbsp;
+  <a href="#hold-to-pass-a-real-local-run">Verified run</a> &nbsp;Â·&nbsp;
   <a href="#carryform-local-vs-carryform-platform">CLI vs. Platform</a>
 </p>
 
@@ -47,6 +47,25 @@ carryform-diff approved.jsonl before.jsonl after.jsonl --html readiness.html --m
 Exit code **1** blocks CI whenever `lost > 0` (or when any error remains with `--strict`). On a single laptop CPU, the zero-dependency comparator checks **80,000 fields in ~88 ms (~900,000 fields/sec, 0.11 MiB heap)**.
 
 ---
+
+## Work in the terminal
+
+Start with `carryform-diff tui` or run `python carryform_diff.py tui` from this checkout. Use `/help` for commands and `/hardware` for a local device check. The shell keeps a fitted GGUF warm across tasks and streams provisional fields before validation. Use a reviewed recipe and the local extra for inference. Only enter text you are permitted to process.
+
+```text
+carryform-diff tui private/triage
+/hardware
+/set threads 2
+/load
+Customer reports that production remains unavailable after the staging fix.
+/save proposal.json
+/unload
+/quit
+```
+
+Direct mode checks the recipe, authority and expiry on each run. `/set device cpu`, `/set kv_type q8`, `/set gpu_layers 12` and `/set budget 4096` change execution settings for this session only. Choose an available accelerator explicitly before setting offload layers. A change releases the loaded engine. Use `/replay` to compare the original fitted settings against authorized held-out decisions. Session overrides are excluded. Check the actual deployment configuration separately. The terminal never executes a proposal.
+
+**Optional shared workspace.** With Carryform Companion running, use `/connect` and paste a fresh one-time code at the hidden prompt. Each terminal and browser tab needs its own code. This mode needs only the standard library and the local Companion. It talks directly to IPv4 loopback on port 3479. Use `/workflow` to see installed tasks and saved workflows with their ordered model choices. Select one with `/workflow NAME`, attach an existing workspace file with `/files NAME` or a local text file with `/file PATH`, and enter the task. Use `/paste` for multiple lines. A saved workflow runs all listed steps. Check results with `/history` and `/show ID`. Use `/save` to apply a completed result to the shared workspace. Terminal output may remain in scrollback. Companion stores task history under its local retention policy. Changing hardware settings there affects all paired clients.
 
 ## Bring your saved API calls
 
@@ -254,4 +273,4 @@ When a base local model cannot clear the gate with prompting alone, export your 
 
 ## Links
 
-[File & command guide](WORKFLOW.md) · [Saved API adapters](SOURCES.md) · [CI gate template](.github/workflows/gate-example.yml) · [Changelog](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Carryform](https://carryform.co/)
+[File & command guide](WORKFLOW.md) Â· [Saved API adapters](SOURCES.md) Â· [CI gate template](.github/workflows/gate-example.yml) Â· [Changelog](CHANGELOG.md) Â· [Contribute](CONTRIBUTING.md) Â· [Carryform](https://carryform.co/)
