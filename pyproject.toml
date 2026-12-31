@@ -37,6 +37,7 @@ packages = ["carryform_fonts"]
 py-modules = [
   "carryform_diff",
   "carryform_local",
+  "carryform_tui",
   "carryform_cpu",
   "carryform_tool",
   "carryform_starters",

@@ -205,13 +205,16 @@ def render(result, play=False):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "tui" and not Path(argv[0]).is_file():
+        from carryform_tui import main as terminal
+        return terminal(argv[1:])
     if argv and argv[0] in _LOCAL_COMMANDS and not Path(argv[0]).is_file():
         from carryform_local import local_main
         return local_main(argv)
     parser = argparse.ArgumentParser(
         description="Migrate hosted tool calls to local hardware and measure which decisions change.",
         epilog=(
-            "Local migration commands: init, import, review, map, plan, fetch, fit, replay, "
+            "Local migration commands: tui, init, import, review, map, plan, fetch, fit, replay, "
             "optimize, run, handoff, export-bundle, proxy, bench. Try 'init --help'."
         ),
     )
