@@ -38,6 +38,7 @@ py-modules = [
   "carryform_diff",
   "carryform_local",
   "carryform_tui",
+  "carryform_repo",
   "carryform_cpu",
   "carryform_tool",
   "carryform_starters",
