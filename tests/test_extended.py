@@ -61,7 +61,7 @@ class ExtendedFeatures(unittest.TestCase):
         self.assertTrue(cpu.runtime_compatible("0.3.19"))
         self.assertFalse(cpu.runtime_compatible("0.3.38"))
         self.assertFalse(cpu.runtime_compatible("0.3.29"))
-        self.assertIn(f'llama-cpp-python=={cpu.RUNTIME}', Path(__file__).with_name("pyproject.toml").read_text())
+        self.assertIn(f'llama-cpp-python=={cpu.RUNTIME}', (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
         self.assertFalse(cpu.runtime_compatible("0.3.18"))
         self.assertFalse(cpu.runtime_compatible("0.4.0"))
 
@@ -426,7 +426,7 @@ class ExtendedFeatures(unittest.TestCase):
         self.assertEqual(json.loads((wf / "pending.jsonl").read_text())["id"], "extra")
 
     def test_forced_subset(self):
-        from test_migration import examples
+        from tests.test_migration import examples
 
         for provider, raw, _ in examples():
             req = deepcopy(raw)
@@ -447,7 +447,7 @@ class ExtendedFeatures(unittest.TestCase):
         self.assertEqual(sources.read_request("anthropic", req)[0]["tool"]["name"], req["tool_choice"]["name"])
 
     def test_ignore_local_inputs(self):
-        root = Path(__file__).resolve().parent
+        root = Path(__file__).resolve().parents[1]
         if not (root / ".git").exists():
             self.skipTest("requires a git checkout")
         paths = ["claude-logs.jsonl", ".env.local", "sandbox/test.env"]
