@@ -298,6 +298,17 @@ class ExtendedFeatures(unittest.TestCase):
         duplicate.write_text(log_file.read_text() * 2)
         with self.assertRaisesRegex(ValueError, "duplicate normalized"):
             ingest.import_logs(duplicate, self.tmp / "duplicate", owner="ops")
+        grouped = self.tmp / "sessions.json"
+        row = json.loads(log_file.read_text())
+        paired = [dict(row, id="source:1"), dict(row, id="other", session_id="source:1")]
+        grouped.write_text(json.dumps(paired))
+        info = ingest.import_logs(grouped, self.tmp / "same-session", owner="ops")
+        self.assertEqual(info["pending_review"], 2)
+        paired[1]["session_id"] = "source 1"
+        grouped.write_text(json.dumps(paired))
+        with self.assertRaisesRegex(ValueError, "conflicting normalized group"):
+            ingest.import_logs(grouped, self.tmp / "different-session", owner="ops")
+
         wf = self.tmp / "imported_wf"
         code, out, err = self.cli("import", log_file, wf, "--owner", "ops-team", "--retain-days", 14)
         self.assertEqual(code, 0, err)
