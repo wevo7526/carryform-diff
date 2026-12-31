@@ -74,6 +74,50 @@ class TerminalTests(unittest.TestCase):
         self.assertFalse(t.result)
         self.assertFalse(any(call.args[0]=="apply" for call in t.engine.do.call_args_list))
 
+    def test_coding_propose_accept_and_discard_without_modifying_disk(self):
+        with TemporaryDirectory() as folder, redirect_stdout(io.StringIO()) as log:
+            file = Path(folder)/"maths.py"
+            file.write_text("n = 1")
+            term = Terminal()
+            client = term.engine = Mock(spec=Companion)
+            term.command("/code "+str(file))
+            result = dict(workflow="coding",state="ready",id="abc",applied=False,output="maths.py",
+                          request={"source":"n = 1"},result={"content":"n = 2","patch":"-n = 1\n+n = 2"})
+            client.do.side_effect = [{"id":"abc"},result,{},{"id":"def"},
+                dict(result,id="def",request={"source":"n = 2"},result={"content":"n = 3"})]
+            term.run("Increment")
+            client.watch.assert_called_with("abc")
+            self.assertIn("+n = 2",log.getvalue())
+            with self.assertRaises(ValueError):
+                term.run("Again")
+            term.command("/accept")
+            self.assertEqual(term.staged,"n = 2")
+            term.run("Increment")
+            self.assertEqual(client.do.call_args_list[3].kwargs["spec"]["source"],"n = 2")
+            self.assertEqual(client.do.call_args_list[3].kwargs["spec"]["output"],"maths.py")
+            term.command("/discard")
+            self.assertEqual(term.staged,"n = 2")
+            self.assertEqual(file.read_text(),"n = 1")
+            self.assertEqual(sum(x.args[0]=="apply" for x in client.do.call_args_list),1)
+
+    def test_failed_coding_turn_and_stale_accept_keep_source(self):
+        term = Terminal()
+        c = term.engine = Mock(spec=Companion)
+        term.staged = "a = 1"
+        with redirect_stdout(io.StringIO()):
+            term.command("/code")
+            c.do.side_effect=[{"id":"test"},{"state":"failed","error":"Interrupted"}]
+            with self.assertRaisesRegex(ValueError,"Interrupted"):
+                term.run("Change")
+            self.assertEqual(term.staged,"a = 1")
+            c.do.side_effect=[dict(workflow="coding",state="ready",id="abc",applied=False,output="a.py",
+                                   request={"source":"a = 1"},result={"content":"a = 2"}),ValueError("file changed")]
+            term.command("/resume abc")
+            with self.assertRaisesRegex(ValueError,"file changed"):
+                term.command("/accept")
+            self.assertIsNotNone(term.proposal)
+            self.assertEqual(term.staged,"a = 1")
+
     def test_settings_reject_routing_and_endpoint_changes(self):
         with self.assertRaises(ValueError):
             Recipe.__new__(Recipe).change("device","auto")
