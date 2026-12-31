@@ -23,6 +23,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           carryform-diff --demo
+          carryform-diff tui --help
           carryform-diff bench --cases 500 --fields 6
           carryform-diff init private/coding --workflow coding
           carryform-diff map private/coding --cases
