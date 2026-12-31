@@ -1,37 +1,21 @@
 """Interactive, offline Carryform Local shell. No shell expansion or executable model output."""
 import argparse
 import getpass
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
 import platform
 import re
-import shutil
 import sys
 import time
 
 import carryform_cpu as cpu
 import carryform_local as local
-import carryform_tool as tool
 import carryform_repo as repo
-
-
-def plain(value):
-    # Untrusted file names and streamed output must not control the terminal.
-    return "".join(c for c in str(value) if c.isprintable() or c in "\n\t")
-
-
-def say(value="", *, color="0", end="\n"):
-    text = plain(value)
-    if sys.stdout.isatty() and "NO_COLOR" not in os.environ and (os.name != "nt" or os.getenv("WT_SESSION")):
-        text = f"\033[{color}m{text}\033[0m"
-    print(text, end=end, flush=True)
-
-
-def header(label):
-    width = min(76, shutil.get_terminal_size().columns - 2)
-    say("\n  " + label + "  " + "-" * max(0, width - len(label) - 4), color="1;32")
+from carryform_terminal.client import Companion
+from carryform_terminal.output import header, plain, say
+from carryform_terminal.recipe import Recipe
 
 
 def read_file(value):
@@ -43,161 +27,6 @@ def read_file(value):
     if len(data) > 64000 or b"\x00" in data:
         raise ValueError("Use a UTF-8 text file up to 64 KB.")
     return data.decode("utf-8-sig")
-
-
-class Recipe:
-    """One fitted GGUF owned by this process. Revalidate authority on each turn."""
-    def __init__(self, root):
-        self.root = local.local_path(Path(root))
-        self.engine = None
-        self.identity = None
-        self.options = {}
-        self.check()
-
-    def check(self):
-        identity, spec, _, _ = local.reopen(self.root, tool.authorize(self.root, "run"), load=False)
-        if spec.get("backend", "llama-cpp") != "llama-cpp":
-            raise ValueError("Open a fitted GGUF recipe for direct offline execution.")
-        if self.identity and identity != self.identity:
-            self.close()
-            raise ValueError("Recipe changed. Reopen the directory.")
-        self.identity, self.spec = identity, spec
-
-    def profile(self, overrides=None):
-        s = self.spec
-        options = dict(context=s["context"], threads=s["threads"], budget=s.get("budget_mib"),
-                       kv_type=s.get("kv_type", "f16"), max_output_tokens=s.get("max_output_tokens", cpu.OUTPUT_TOKENS),
-                       device=s.get("device","cpu"), gpu_layers=s.get("gpu_layers"))
-        if options["gpu_layers"] == 0:
-            options["device"] = "cpu"
-        options.update(self.options if overrides is None else overrides)
-        if options["device"] == "auto":
-            raise ValueError("Select a device with /set device cpu, cuda or metal.")
-        return cpu.plan(s["target"], *cpu.host(), **options)
-
-    def change(self, key, value):
-        if key not in ("threads", "device", "gpu_layers", "kv_type", "budget"):
-            raise ValueError("Choose threads, device, gpu_layers, kv_type or budget (MiB).")
-        if key == "device" and value not in ("cpu", "cuda", "metal"):
-            raise ValueError("Select cpu, cuda or metal.")
-        updated = {**self.options, key:value if key in ("device","kv_type") else int(value)}
-        if key == "device":
-            updated["gpu_layers"] = 0 if value == "cpu" else -1
-        plan = self.profile(updated)
-        if key=="gpu_layers" and plan["device"] == "cpu" and updated[key]:
-            raise ValueError("Select an available accelerator first.")
-        if not plan["fits"]:
-            raise ValueError("Insufficient free RAM or memory cap. Unload before changing settings.")
-        self.close()
-        self.options = updated
-
-    def close(self):
-        if self.engine:
-            self.engine.close()
-            self.engine = None
-
-    def load(self):
-        self.check()
-        if self.engine is None:
-            path = local.local_path(Path(self.spec["model"]))
-            if path.drive or path.is_absolute():
-                raise ValueError("Expected a relative model file.")
-            plan = self.profile()
-            self.engine = local.open_engine(self.root / path, plan, device_requested=plan["device"])
-            say(f"  Loaded in {self.engine.load_ms} ms on {self.engine.device}")
-
-    def run(self, text):
-        self.load()
-        s, start = self.spec, time.monotonic()
-        first = None
-
-        def stream(fragment, tokens):
-            nonlocal first
-            if first is None:
-                first = round(1000 * (time.monotonic()-start))
-            say(fragment, end="")
-
-        task = s["contract"]
-        instructions, examples = local._prompt_and_examples(task, s["examples"], s.get("example_format", "system"))
-        header("Provisional output")
-        try:
-            fields, ms = local.infer(self.engine, task, instructions, text, s.get("temperature",0), 42,
-                                     examples=examples, on_token=stream, max_tokens=s.get("max_output_tokens"))
-        except (Exception, KeyboardInterrupt):
-            self.close()
-            raise
-        say()
-        tokens = self.engine.completion_tokens
-        say(f"  Validated fields  /  first text {first} ms  /  {ms} ms  /  {tokens} tokens  /  peak {cpu.peak_mib()} MiB")
-        proposal = fields if tool.is_multi_tool(task) else {"name":task["tool"]["name"], "input":fields}
-        return json.dumps(proposal, indent=2, ensure_ascii=False)
-
-
-class Companion:
-    """Optional local-only client. Never use system proxies, redirects or stored credentials."""
-    def __init__(self, code):
-        if not re.fullmatch(r"[A-Za-z0-9_-]{24}",code):
-            raise ValueError("Copy a fresh Companion code.")
-        self.token = ""
-        self.session = code
-        self.session = self.call("pair", {})["session"]
-        self.status()
-
-    def call(self, path, body=None):
-        conn = HTTPConnection("127.0.0.1", 3479, timeout=30)
-        try:
-            headers = {"X-Carryform-Client":"terminal", "X-Session":self.session,
-                       "Content-Type":"application/json","X-Carryform":self.token}
-            conn.request("GET" if body is None else "POST", "/_carryform/"+path,
-                         None if body is None else json.dumps(body), headers)
-            response = conn.getresponse()
-            if response.status == 403:
-                raise ValueError("Pairing expired or revoked. Use /connect with a new code.")
-            data = json.loads(response.read(8*1024*1024))
-            if response.status != 200:
-                raise ValueError(data.get("error","Companion unavailable."))
-            return data
-        finally:
-            conn.close()
-
-    def status(self):
-        state = self.call("work")
-        self.token = state["token"]
-        return state
-
-    def do(self, action, **payload):
-        return self.call("work",dict(action=action,**payload))
-
-    def watch(self, uid):
-        """Show provisional text. Only /get supplies the final validated result."""
-        conn = HTTPConnection("127.0.0.1", 3479, timeout=30)
-        try:
-            conn.request("POST","/_carryform/work",json.dumps(dict(action="stream",id=uid)),
-                         {"X-Carryform-Client":"terminal","X-Session":self.session,"X-Carryform":self.token,
-                          "Content-Type":"application/json","Accept":"text/event-stream"})
-            stream = conn.getresponse()
-            if stream.status != 200 or stream.getheader("Content-Type","").split(";")[0]!="text/event-stream":
-                raise ValueError("Stream unavailable. Use /show "+uid+" before retrying.")
-            while line := stream.readline(1024*1024):
-                if not line.startswith(b"data: "):
-                    continue
-                event = json.loads(line[6:])
-                if event.get("id")!=uid:
-                    raise ValueError("Unexpected job in stream.")
-                if event.get("text"):
-                    say(event["text"],end="",color="90")
-                if event["state"] in ("ready","failed","cancelled"):
-                    say()
-                    return
-            raise ValueError("Stream ended. Check /history before retrying.")
-        finally:
-            conn.close()
-
-    def close(self):
-        try:
-            self.call("disconnect",{})
-        except (OSError, ValueError, HTTPException):
-            pass
 
 
 TASKS = {"planning":"plan.md", "review":"review.md", "handoff":"handoff.md",

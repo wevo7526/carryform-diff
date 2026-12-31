@@ -36,7 +36,7 @@ class TerminalTests(unittest.TestCase):
         recipe = Recipe.__new__(Recipe)
         recipe.engine = Mock()
         recipe.root = Path(".")
-        with patch("carryform_tui.tool.authorize",side_effect=ValueError("expired")):
+        with patch("carryform_terminal.recipe.tool.authorize",side_effect=ValueError("expired")):
             with self.assertRaisesRegex(ValueError,"expired"):
                 recipe.run("new input")
         recipe.engine.generate.assert_not_called()

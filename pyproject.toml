@@ -33,7 +33,8 @@ sign = ["cryptography>=44.0"]
 carryform-diff = "carryform_diff:main"
 
 [tool.setuptools]
-packages = ["carryform_fonts"]
+package-dir = {"" = "src"}
+packages = ["carryform_fonts", "carryform_terminal"]
 py-modules = [
   "carryform_diff",
   "carryform_local",
@@ -55,4 +56,4 @@ carryform_fonts = ["*.woff2", "*-LICENSE.txt"]
 Homepage = "https://carryform.co/"
 Repository = "https://github.com/wevo7526/carryform-diff"
 Issues = "https://github.com/wevo7526/carryform-diff/issues"
-Documentation = "https://github.com/wevo7526/carryform-diff/blob/main/WORKFLOW.md"
+Documentation = "https://github.com/wevo7526/carryform-diff/blob/main/docs/WORKFLOW.md"
