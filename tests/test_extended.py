@@ -58,19 +58,20 @@ class ExtendedFeatures(unittest.TestCase):
         self.assertEqual(q4["kv_mib"], f16["kv_mib"] // 4)
         self.assertLess(q8["estimated_mib"], f16["estimated_mib"])
 
-        self.assertTrue(cpu.runtime_compatible("0.3.19"))
+        self.assertFalse(cpu.runtime_compatible("0.3.19"))
+        self.assertTrue(cpu.runtime_compatible(cpu.RUNTIME))
         self.assertFalse(cpu.runtime_compatible("0.3.38"))
         self.assertFalse(cpu.runtime_compatible("0.3.29"))
-        self.assertIn(f'llama-cpp-python=={cpu.RUNTIME}', (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
+        self.assertNotIn('llama-cpp-python==', (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
         self.assertFalse(cpu.runtime_compatible("0.3.18"))
         self.assertFalse(cpu.runtime_compatible("0.4.0"))
 
-        unverified = cpu.plan("qwen25-7b-q4", 32768, 8, context=1024)
+        unverified = cpu.plan("llama31-8b-q4", 32768, 8, context=1024)
         self.assertFalse(unverified["verified_hash"])
         self.assertFalse(unverified["fits"])
         self.assertEqual(unverified["status"], "unverified_hash")
         with self.assertRaisesRegex(ValueError, "verified SHA-256"):
-            cpu.fetch("qwen25-7b-q4", self.tmp / "q.gguf")
+            cpu.fetch("llama31-8b-q4", self.tmp / "q.gguf")
 
     def test_rich_json_schema_validation_and_nullable_compare(self):
         schema_tool = {
@@ -197,46 +198,70 @@ class ExtendedFeatures(unittest.TestCase):
         self.assertGreaterEqual(elapsed, 0)
 
     def test_incremental_generation_and_cancellation(self):
-        from types import SimpleNamespace
-        runtime = SimpleNamespace(StoppingCriteriaList=list)
-        engine = cpu.Engine.__new__(cpu.Engine)
-        engine.model = SimpleNamespace(n_tokens=4)
+        engine = cpu.Engine()
+        engine.context, engine.max_output_tokens = 512, 32
+        engine.speculative_mode = "none"
+        engine.alias = "pin"
         received = []
-
-        def chunks(**kwargs):
-            self.assertTrue(kwargs["stream"])
-            yield {"choices":[{"text":"one"}]}
-            self.assertEqual(received, [("one", 1)])
-            engine.model.n_tokens = 6
-            yield {"choices":[{"text":" two", "finish_reason":"stop"}]}
-
-        engine.model.create_completion = chunks
-        with patch.dict("sys.modules", {"llama_cpp":runtime}):
-            options = dict(on_token=lambda s, n: received.append((s, n)))
-            self.assertEqual(engine._decode([1]*4, **options)["text"], "one two")
-            self.assertEqual(received[-1], (" two", 3))
-            received.clear()
-            engine.model.n_tokens = 4
-            with self.assertRaisesRegex(RuntimeError, "cancelled"):
-                engine._decode([1]*4, cancelled=lambda: bool(received), **options)
-            self.assertEqual(received, [("one", 1)])
+        frames = [dict(content="one", tokens_predicted=1),
+                  dict(content=" two", tokens_predicted=3),
+                  dict(content="", tokens_predicted=4, stop=True, stop_type="eos", model="pin")]
+        engine._stream = lambda payload: iter(frames)
+        callback = lambda s, n: received.append((s,n))
+        self.assertEqual(engine.generate([1], on_token=callback)[0], "one two")
+        self.assertEqual(received, [("one",1),(" two",3)])
+        received.clear()
+        with self.assertRaisesRegex(RuntimeError, "cancelled"):
+            engine.generate([1], cancelled=lambda: bool(received), on_token=callback)
+        self.assertEqual(received, [("one",1)])
+        frames.pop()
+        with self.assertRaisesRegex(RuntimeError, "incomplete"):
+            engine.generate([1])
 
     def test_nonstreaming_cancel_cannot_pass_as_normal_stop(self):
-        from types import SimpleNamespace
-        engine = cpu.Engine.__new__(cpu.Engine)
-        engine._grammar_for = lambda _: None
-        engine.max_output_tokens = 64
-
-        def complete(**options):
-            self.assertFalse(options["stream"])
-            self.assertTrue(options["stopping_criteria"][0]())
-            return {"choices":[{"text":"{", "finish_reason":"stop"}]}
-
-        engine.model = SimpleNamespace(create_completion=complete)
+        engine = cpu.Engine()
+        engine.context, engine.max_output_tokens = 512, 32
+        engine.speculative_mode = "none"
+        engine._stream = lambda payload: iter([dict(content="{", tokens_predicted=1)])
         flags = iter([False, True, False])
-        with patch.dict("sys.modules", {"llama_cpp":SimpleNamespace(StoppingCriteriaList=list)}):
-            with self.assertRaisesRegex(RuntimeError, "cancelled"):
-                engine.generate([1], {}, cancelled=lambda: next(flags, False))
+        with self.assertRaisesRegex(RuntimeError, "cancelled"):
+            engine.generate([1], {}, cancelled=lambda: next(flags, False))
+
+    def test_host_and_discrete_budgets(self):
+        with patch.object(cpu, "detect_device", return_value=dict(device="cuda",vram_mib=8192)):
+            plan = cpu.plan("olmo2-7b-q4", 3200, 4, device="cuda", gpu_layers=-1)
+            self.assertTrue(plan["fits"])
+            self.assertGreater(plan["estimated_vram_mib"], plan["estimated_mib"])
+            too_big = cpu.plan("granite33-2b-q4", 3200, 4, device="cuda", gpu_layers=-1, context=131072)
+            self.assertEqual(too_big["status"], "insufficient_vram")
+        self.assertEqual(cpu.plan("granite33-2b-q4", 65536, 8, device="cpu")["context"],32768)
+
+    def test_catalog_layouts(self):
+        hybrid = cpu.plan("granite4-micro-q4", 32000, 4, context=32768, device="cpu")
+        self.assertEqual(hybrid["kv_mib"],256)
+        self.assertGreater(hybrid["recurrent_mib"],0)
+        self.assertFalse(any(t.origin == "CN" for t in cpu.TARGETS.values()))
+        for t in cpu.TARGETS.values():
+            if t.verified_hash:
+                self.assertRegex(t.sha256, r"^[a-f0-9]{64}$")
+                self.assertRegex(t.revision, r"^[a-f0-9]{40}$")
+        with self.assertRaises(ValueError):
+            cpu.plan("olmo2-1b-q4", 100000, 4, context=8192)
+
+    def test_nested_contract(self):
+        child = dict(type="object",properties={"ok":{"type":"boolean"}},required=["ok"])
+        ref = {"$ref":"#/$defs/child"}
+        schema = {"type":"object","$defs":{"child":child},"properties":{
+            "rows":dict(type="array",items=ref,maxItems=3,uniqueItems=True),"first":ref}}
+        t = dict(name="example",input_schema=schema)
+        tool.validate_tool(t)
+        tool.validate_fields({"rows":[{"ok":True}],"first":{"ok":False}},t,"text")
+        with self.assertRaises(ValueError):
+            tool.validate_fields({"rows":[{"ok":1}],"first":{"ok":False}},t,"text")
+        self.assertNotIn("$ref", str(tool.output_schema({"tool":t},"text")))
+        schema["$defs"]["child"] = ref
+        with self.assertRaises(ValueError):
+            tool.validate_tool(t)
 
     def test_malformed_compat_usage(self):
         engine = cpu.OpenAICompatEngine("http://127.0.0.1:8000", "test", {})

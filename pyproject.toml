@@ -26,7 +26,7 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-local = ["llama-cpp-python==0.3.19", "psutil>=7.2.2"]
+local = ["psutil>=7.2.2"]
 sign = ["cryptography>=44.0"]
 
 [project.scripts]
@@ -41,6 +41,15 @@ py-modules = [
   "carryform_tui",
   "carryform_repo",
   "carryform_cpu",
+  "carryform_server",
+  "carryform_native",
+  "carryform_slots",
+  "carryform_device",
+  "carryform_accelerated",
+  "carryform_incident",
+  "carryform_isolation",
+  "carryform_child",
+  "carryform_gguf",
   "carryform_tool",
   "carryform_starters",
   "carryform_sources",

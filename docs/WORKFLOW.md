@@ -41,7 +41,8 @@ carryform-diff fit private/mine granite33-2b-q4 private/granite.gguf --context 1
 ```
 
 Key `fit` flags:
-- `--device auto|cpu|metal|cuda` and `--gpu-layers N` (offload layers to Apple Metal or NVIDIA CUDA; `-1` offloads all layers).
+- The pinned GGUF release selects CPU for `--device auto` even when a GPU is present. Explicit offload requires a compatible release. MLX and vLLM use the selected manifest's device.
+- Accelerator peak memory is the maximum sampled resident memory of the process tree at completed operations. Shared pages can count more than once. Short spikes and device VRAM are outside this measurement.
 - `--kv-type q8|f16|q4` (quantized KV cache + Flash Attention; default `q8`).
 - `--max-output-tokens N` (default `128`, recorded in `local.json`).
 - `--example-format auto|system|chat` (`auto` uses chat-turn few-shot examples for Granite/Llama/ChatML/Gemma/Mistral and inline system examples for OLMo 2).

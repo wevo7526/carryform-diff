@@ -113,46 +113,106 @@ Exit code `1` flags a newly lost field. Add `--strict` to fail on any remaining 
 
 ## Install by platform
 
-Run these commands from the cloned repository. Choose the single install command that matches your hardware.
+Use the cloned repository. Only the local inference extra requires a managed server.
 
 The JSONL decision comparator (`carryform_diff.py`) needs only Python 3.10+. To run local GGUF inference, install the `[local]` extra for your hardware:
 
-### macOS (Apple Silicon / Metal)
+### Isolated Windows x64 CPU runtime
 
-```sh
-uv venv --python 3.12
-source .venv/bin/activate
-CMAKE_ARGS="-DGGML_METAL=on" uv pip install ".[local]"
-carryform-diff plan --device metal --kv-type q8
-```
+Install the local extra with Python 3.12 and extract the
+[approved CPU archive](https://github.com/ggml-org/llama.cpp/releases/download/b13876/llama-b13876-bin-win-cpu-x64.zip)
+into a trusted local directory. The archive SHA-256 is
+`f9ee04668118a060b0241e739dcd237df5a3deb3b9b4a1397f13be7da133c01e`.
+Keep the DLLs together. Set `CARRYFORM_LLAMA_SERVER` to the full path of `llama-server.exe`.
+Run `carryform-diff plan --device cpu --kv-type q8` and fit a fresh recipe.
+Old binding recipes cannot run under a different runtime. No executable or model is downloaded on load.
 
-### Linux (CPU or NVIDIA CUDA)
-
-```sh
-uv venv --python 3.12
-source .venv/bin/activate
-
-# Choose one runtime. CPU
-uv pip install --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu ".[local]"
-
-# Alternative for NVIDIA CUDA 12.x
-uv pip install --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124 ".[local]"
-carryform-diff plan --device auto --kv-type q8
-```
-
-### Windows (CPU or NVIDIA CUDA)
+Use the matching Rust supervisor from the reviewed source checkout. Keep Cargo.lock.
+For a development build in PowerShell, use a trusted local Rust toolchain and cached crates.
 
 ```powershell
-uv venv --python 3.12
-.venv\Scripts\Activate.ps1
-
-# Choose one runtime. CPU
-uv pip install --index https://abetlen.github.io/llama-cpp-python/whl/cpu --only-binary llama-cpp-python "llama-cpp-python==0.3.19" ".[local]"
-
-# Alternative for NVIDIA CUDA 12.x
-uv pip install --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124 ".[local]"
+cargo build --manifest-path native/Cargo.toml --release --locked --offline
+$env:CARRYFORM_SUPERVISOR = (Resolve-Path native/target/release/carryform-supervisor.exe).Path
+$env:CARRYFORM_SUPERVISOR_SHA256 = (Get-FileHash -LiteralPath $env:CARRYFORM_SUPERVISOR).Hash
 ```
+
+Record the hash at build time and verify against that record on later starts. Computing a
+new pin from an untrusted executable gives no assurance. Companion supplies its own copy.
+Run as a standard user. The Windows GGUF backend accepts only the reviewed CPU bundle.
+The Rust process hashes private copies of the model and server and starts one no-capability
+AppContainer using a local Unix-domain socket. Allow temporary disk space for another
+copy of the weights. The next launch reclaims abandoned staging leases. The header reader
+has a restricted token and a job limit. Use trusted files and programs.
+The loopback compatibility endpoint remains unpinned and cannot run an audited replay.
+
+### Optional private cache
+
+Pass `--kv-cache-mib N` to fit only with explicit permission to retain prompt state.
+The default is zero. Choose 1 through 16384 for a managed GGUF or MLX installation.
+`kv_cache` may contain sensitive plaintext information. Restrict the profile to its owner.
+The store checks the profile, expiry, release, key and digest and evicts oldest slots by
+last use. Expiry is checked during access. No background service erases inactive profiles.
+Stop workers and run `carryform-diff purge-kv ROOT` at revocation or expiry even if
+reopening a recipe is forbidden. This removes cache entries only. Audit uses fresh state
+and disables speculative decoding. A cache hit still runs one generation.
+
+### Native accelerator development
+
+Use a provisioned, isolated Python 3.12 environment on Apple Silicon (MLX) or Linux
+CUDA/ROCm (vLLM). Linux requires bubblewrap with working user, PID and network namespaces,
+Landlock ABI 3 and libseccomp. macOS requires sandbox-exec and Metal. Installations are
+operator managed. No drivers, model files or optional ML frameworks come with this client.
+The adapters are experimental. Device and kernel verification requires the physical host.
+
+Use `carryform-diff fit ROOT mlx RELEASE.json --backend mlx` or replace both occurrences
+of `mlx` with `vllm`. Place a flat `weights` directory beside RELEASE.json. Include
+config.json, tokenizer_config.json, safetensors and all required tokenizer assets.
+Symlinks, extra files and executable model code are excluded. Authorize the snapshot
+and inputs before use. The JSON object has these required properties.
+
+| Key | Value |
+| --- | --- |
+| format, backend | `carryform.engine/1`, either `mlx` or `vllm` |
+| files | Map every filename inside weights to its lowercase SHA-256 |
+| version, decoder_version | Exact installed mlx-lm or vllm version and exact decoder version |
+| decoder, reasoning | `xgrammar` and a boolean. Non-reasoning vLLM can also select `llguidance` |
+| context, speculative_mode | 512 through 131072 and `none`. vLLM can request `ngram` or same-checkpoint `mtp` |
+| device, precision, kernel, kv_type for MLX | `metal`, float16, bfloat16, q4 or q8, kernel `metal`, KV `auto` |
+| device, precision, kernel, kv_type for vLLM | `cuda` or `rocm`, float16 or bfloat16 with `dense`, or nvfp4 or mxfp4 with an exact native kernel class. Use fp8 or auto for KV |
+
+TurboQuant experiments (`turboquant_k8v4`, `turboquant_k3v4_nc`) also require
+`comparison_sha256` for adjacent comparison.json. Supply baseline_kv (fp8 or float16),
+candidate_kv, weights (canonical digest of files), reviewer, accepted true, and nonempty
+approved, baseline and candidate field maps keyed by case ID. A lost or missed field blocks
+the experiment. Review these records independently. The pin alone cannot establish truth.
+
+For a bounded CUDA evaluation, first save a greedy vLLM `replay --audit` with speculation
+off. Create a fresh release with `lmcache_mp` containing version, ram_gib, disk_mib and
+canaries (the audited report's recompute_canaries map). Refit. Only those exact inputs
+can run. No output leaves the adapter until its digest matches full recomputation. The
+MP sidecar is inside the worker namespace. Set disk_mib to zero for memory only. L2 is
+temporary and collected between requests. Budget for transient overshoot during writes.
+A network service outside the worker, cache substitution and speculative audit are forbidden.
+
+The built-in incident task with `--cite recovery` now constrains explicit production
+status and its citation from the input alone. Report it as rule-assisted. Ambiguity,
+contradiction and other tool contracts retain their general model schema.
 
 Optional Ed25519 bundle signing extra: `uv pip install ".[sign]"`.
 
 ---
+
+### Model inventory
+
+The managed server runs only an explicit local file whose size and SHA-256 match the selected entry.
+The catalog includes single-file LFS pins from
+[OLMo 3](https://huggingface.co/unsloth/Olmo-3-7B-Instruct-GGUF/tree/a2a9ae53f5a95087616b3f45ca96e9d2631344ee),
+[Granite 3.3](https://huggingface.co/ibm-granite/granite-3.3-8b-instruct-GGUF/tree/e40e9dd739c7be00fa965c16ce167088190ce114),
+Granite 4 [Micro](https://huggingface.co/ibm-granite/granite-4.0-h-micro-GGUF/tree/4a3531463f3d8d2294ee6f629e2f691f15f8f5c3),
+[Tiny](https://huggingface.co/ibm-granite/granite-4.0-h-tiny-GGUF/tree/240a43d5efe7bdcfa4205b0019bb95e4cc6e5315) and
+[Small](https://huggingface.co/ibm-granite/granite-4.0-h-small-GGUF/tree/6522095069a86fc3186b8632850e4373dd850cac),
+and [gpt-oss](https://huggingface.co/ggml-org/gpt-oss-120b-GGUF/tree/f59990363fbbb67f01bce03e5e7bf0929e3e320b).
+These additional entries have no local execution results. Verify authority, converter provenance, memory,
+template handling and expected behavior independently. Architecture estimates can be wrong.
+Granite 4 budgets four attention layers plus a provisional recurrent-state allowance.
+Gemma 4 mixed-width attention and Mistral Small 4 split files remain inventory only.

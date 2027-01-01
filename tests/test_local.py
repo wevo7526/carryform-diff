@@ -44,6 +44,29 @@ class LocalWorkflow(unittest.TestCase):
         code, _, err = self.cli("fit", self.root, self.key, self.model, "--examples", "--cite", "recovery")
         self.assertEqual(code, 0, err)
 
+    def test_auto_fit_uses_installed_cpu_and_measures_before_close(self):
+        def measure(engine):
+            engine.close.assert_not_called()
+            return 73
+        with patch.object(cpu, "detect_device", return_value=dict(device="cuda", vram_mib=8192)), \
+                patch.object(cpu, "peak_mib", side_effect=measure):
+            code, out, err = self.cli("fit", self.root, self.key, self.model)
+            self.assertEqual(code, 0, err)
+            result = json.loads(out)
+            self.assertEqual((result["device"], result["gpu_layers"], result["peak_mib"]), ("cpu", 0, 73))
+            self.engine.close.assert_called_once()
+
+    def test_plan_display_distinguishes_vram(self):
+        import carryform_local as local
+        with patch.object(cpu, "detect_device", return_value=dict(device="cuda", vram_mib=1)):
+            plan = cpu.plan(self.key, 8192, 4, device="cuda", gpu_layers=-1)
+        self.assertEqual(plan["status"], "insufficient_vram")
+        for view in (plan, {"candidates": [plan]}):
+            out = StringIO()
+            with redirect_stdout(out):
+                local.display("plan", view)
+            self.assertIn("insufficient VRAM", out.getvalue())
+
     def test_gpu_requirement_is_preserved(self):
         with patch.object(cpu, "detect_device", return_value=dict(device="cuda", vram_mib=4096, accelerator="test")):
             self.assertEqual(self.cli("fit", self.root, self.key, self.model, "--device", "cuda")[0], 0)
@@ -88,7 +111,10 @@ class LocalWorkflow(unittest.TestCase):
         rows = json.loads(out)["candidates"]
         self.assertEqual([r["target"] for r in rows], list(cpu.TARGETS))
         self.assertEqual([r["fits"] for r in rows], [True] + [False] * (len(cpu.TARGETS) - 1))
-        self.assertTrue(all(not r["verified_hash"] for r in rows[4:]))
+        self.assertEqual({r["target"] for r in rows if r["verified_hash"]},
+                         {"olmo2-1b-q4","olmo2-1b-q8","olmo2-7b-q4","granite33-2b-q4","olmo3-7b-q4",
+                          "granite33-8b-q4","granite4-micro-q4","granite4-tiny-q4","granite4-small-q4",
+                          "gpt-oss-120b-mxfp4"})
         cpu.host.assert_called_once()
         self.assertEqual(self.cli("plan", "--budget-mib", 1)[0], 2)
         self.engine.generate.assert_not_called()
