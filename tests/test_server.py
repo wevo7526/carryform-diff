@@ -12,6 +12,36 @@ import carryform_server as server
 
 
 class ServerTest(TestCase):
+    def test_supervisor_drains_invalid_http_before_next_request(self):
+        from base64 import b64encode
+        from http.client import BadStatusLine
+        from carryform_native import Supervisor
+        raw = (b64encode(b"bad header\r\n") + b"\n" + b64encode(b"extra") + b"\n.\n" +
+               b64encode(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok") + b"\n.\n")
+        host = Supervisor.__new__(Supervisor)
+        host.process = Mock(stdin=BytesIO(), stdout=BytesIO(raw), poll=Mock(return_value=None))
+        with self.assertRaises(BadStatusLine), host.request("/health"):
+            self.fail("invalid status accepted")
+        with host.request("/health") as response:
+            self.assertEqual(response.read(), b"ok")
+        self.assertEqual(host.process.stdout.read(), b"")
+
+    @patch.dict("sys.modules", psutil=SimpleNamespace(Error=RuntimeError, NoSuchProcess=ProcessLookupError))
+    def test_accelerator_tracks_peak_across_sandbox_descendants(self):
+        backend = cpu.VllmBackend()
+        backend.peak_rss = 0
+        backend.process = Mock()
+        worker = Mock()
+        backend.process.children.return_value = [worker]
+        backend.process.memory_info.return_value.rss = cpu.MIB
+        worker.memory_info.side_effect = [SimpleNamespace(rss=r * cpu.MIB) for r in (180, 20)]
+        backend._sample_rss()
+        backend._sample_rss()
+        backend.process.children.assert_called_with(recursive=True)
+        self.assertEqual(cpu.peak_mib(backend), 181)
+        backend.process.children.return_value = []
+        self.assertRaises(RuntimeError, backend._sample_rss)
+
     @patch.dict("sys.modules", psutil=SimpleNamespace())
     def test_rejects_unsupported_backend_and_unpinned_bundle(self):
         with TemporaryDirectory() as tmp, patch.object(server, "Supervisor") as child:

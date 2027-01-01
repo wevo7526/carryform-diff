@@ -209,7 +209,11 @@ def resolve_device(requested="auto", target=None, gpu_layers=None, *, detected=N
         raise ValueError("gpu_layers must be -1 (all) or a non-negative integer")
     detected = detected or detect_device()
     if requested == "auto":
-        chosen = detected["device"]
+        # The installed GGUF release is CPU-only. Accelerator manifests select
+        # their own device and do not use this planner.
+        chosen = "cpu" if gpu_layers in (None, 0) else detected["device"]
+        if chosen == "cpu" and gpu_layers:
+            raise ValueError("GPU offload requested but unavailable")
     elif requested == "cpu":
         chosen = "cpu"
     else:
@@ -374,7 +378,9 @@ def plan(key, available, cores, budget=None, context=None, threads=None, *,
 
 
 def peak_mib(engine=None):
-    if isinstance(engine, (LlamaServerBackend, MlxOmlxBackend, VllmBackend)) and engine.child:
+    if isinstance(engine, (MlxOmlxBackend, VllmBackend)):
+        return round(engine.peak_rss / MIB, 1)
+    if isinstance(engine, LlamaServerBackend) and engine.child:
         info = engine.process.memory_info()
         return round(getattr(info, "peak_wset", info.rss) / MIB, 1)
     if sys.platform == "win32":

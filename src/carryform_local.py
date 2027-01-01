@@ -274,6 +274,7 @@ def fit(args, authority):
         engine = open_engine(None, profile, backend=backend, endpoint=args.endpoint, model_name=args.model_name)
         messages = engine.tokens(instruction, text, history=turns if len(turns) > 1 else None, examples=chat_examples)
         count = engine.prompt_budget(messages)
+        peak = cpu.peak_mib(engine)
         profile["request_tokens_estimated"] = True
         recipe = {
             "version": VERSION, "runtime": engine.runtime_version, "backend": backend,
@@ -303,6 +304,7 @@ def fit(args, authority):
                 history=turns if len(turns) > 1 else None,
                 examples=chat_examples,
             ))
+            peak = cpu.peak_mib(engine)
         finally:
             engine.close()
         runtime_ver = getattr(engine, "runtime_version", cpu.RUNTIME)
@@ -338,7 +340,7 @@ def fit(args, authority):
         "example_format": example_format, "backend": backend,
         "unpinned_weights": backend == "openai-compat",
         "request_tokens": count, "reserved_output_tokens": args.max_output_tokens,
-        "load_ms": engine.load_ms, "peak_mib": cpu.peak_mib(engine),
+        "load_ms": engine.load_ms, "peak_mib": peak,
     }
 
 
@@ -692,6 +694,14 @@ def _evaluate(args, root, authority, identity, recipe, excluded, engine, audit):
     return result, int(bool(failed))
 
 
+def plan_verdict(plan, success):
+    if plan.get("status") == "unverified_hash" or not plan.get("verified_hash", True):
+        return "unverified hash (use openai-compat or pin SHA-256)"
+    if plan.get("status") == "insufficient_vram":
+        return "insufficient VRAM"
+    return success if plan["fits"] else "insufficient RAM"
+
+
 def display(action, result, root=None):
     if action == "purge-kv":
         print(f"Removed {result['removed']} KV files.")
@@ -731,10 +741,7 @@ def display(action, result, root=None):
     elif action == "plan" and "candidates" in result:
         print("Local fit estimates only. Select one verified target explicitly before fetching or fitting.")
         for candidate in result["candidates"]:
-            if not candidate.get("verified_hash", True):
-                verdict = "unverified hash (use openai-compat or pin SHA-256)"
-            else:
-                verdict = "fits" if candidate["fits"] else "insufficient RAM"
+            verdict = plan_verdict(candidate, "fits")
             print(f"{candidate['target']:16} {candidate['origin']:2} {candidate['device']:5} "
                   f"{candidate['context']:4} tok ({candidate['kv_type']:3})  "
                   f"{candidate['estimated_mib']:5} / {candidate['usable_mib']} MiB  {verdict}")
@@ -747,7 +754,7 @@ def display(action, result, root=None):
             return
         print(f"{result['weights_mib']} MiB weights + {result['kv_mib']} MiB cache + "
               f"{result['runtime_allowance_mib']} MiB allowance = {result['estimated_mib']} MiB estimated")
-        verdict = "within budget" if result["fits"] else "insufficient RAM"
+        verdict = plan_verdict(result, "within budget")
         print(f"{result['usable_mib']} MiB usable after reserve and cap, {verdict}")
         if action == "fit":
             if result.get("unpinned_weights"):

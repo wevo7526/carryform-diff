@@ -157,6 +157,7 @@ class LocalAccelerator:
             self.child = Child(argv, cwd=scratch,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
             import psutil
             self.process = psutil.Process(self.child.process.pid)
+            self.peak_rss = 0
             report = self._call("load",spec=actual,weights=str(weights),stage=str(self.stage),
                                 audit=self.audit,mode=self.speculative_mode)
             self._check(report,actual)
@@ -177,6 +178,26 @@ class LocalAccelerator:
         require(self.child and self.child.process.poll() is None,"accelerator unavailable")
         return self.report
 
+    def _sample_rss(self):
+        # bwrap itself owns no weights. Sample the whole isolated tree at
+        # completed operation boundaries, including vLLM subprocesses.
+        import psutil
+        try:
+            children = self.process.children(recursive=True)
+            rss = self.process.memory_info().rss
+            active = 0
+            for child in children:
+                try:
+                    rss += child.memory_info().rss
+                    active += 1
+                except psutil.NoSuchProcess:
+                    continue  # short-lived helpers may have exited
+        except psutil.Error as exc:
+            raise RuntimeError("cannot measure isolated worker memory") from exc
+        if self.backend == "vllm" and not active:
+            raise RuntimeError("missing sandboxed model worker")
+        self.peak_rss = max(self.peak_rss, rss)
+
     def _exchange(self, op, **params):
         proc = self.child.process
         msg = json.dumps(dict(op=op,**params),allow_nan=False).encode()
@@ -190,9 +211,11 @@ class LocalAccelerator:
             frame = json.loads(data)
             if "error" in frame:
                 raise RuntimeError("isolated accelerator rejected "+op)
-            yield frame
             if "result" in frame:
+                self._sample_rss()
+                yield frame
                 return
+            yield frame
 
     def _call(self, op, **params):
         import threading

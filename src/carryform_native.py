@@ -143,8 +143,8 @@ class Supervisor:
         self._send(dict(path=path, body=body, anonymous=anonymous))
         chunks = Frames(self.process.stdout)
         result = HTTPResponse(chunks)
-        result.begin()
         try:
+            result.begin()
             yield result
         finally:
             result.close()
