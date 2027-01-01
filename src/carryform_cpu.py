@@ -15,14 +15,18 @@ from time import perf_counter
 from urllib.parse import urlparse
 
 
+from carryform_accelerated import MlxOmlxBackend, VllmBackend
+from carryform_server import (RUNTIME, InferenceBackend, LlamaServerBackend, _GenerationCancelled,
+                              VolatileCache, events, interruptible)
+
 MIB = 1 << 20
 REVISION = "62f8c199538474c3e33ed5d7e0580abd66686a27"
 REPO = "allenai/OLMo-2-0425-1B-Instruct-GGUF"
-RUNTIME = "0.3.19"
+Engine = LlamaServerBackend
 OUTPUT_TOKENS = 128
 DEVICES = ("auto", "cpu", "metal", "cuda")
 KV_TYPES = ("q8", "f16", "q4")
-BACKENDS = ("llama-cpp", "openai-compat")
+BACKENDS = ("llama-cpp", "mlx", "vllm", "openai-compat")
 KV_BYTES = {"f16": 2.0, "q8": 1.0, "q4": 0.5}
 _LOOPBACK_HOSTS = frozenset(("127.0.0.1", "localhost", "::1"))
 
@@ -46,6 +50,11 @@ class Target:
     family: str = "olmo2"
     verified_hash: bool = True
     filename: str = ""
+    max_ctx: int = 4096
+    kv_head_sum: int = 0
+    value_dim: int = 0
+    parts: tuple = ()
+    recurrent_mib: int = 0
 
     @property
     def url(self):
@@ -54,7 +63,7 @@ class Target:
 
 
 # Keep US-developed Ai2 OLMo 2 as the default and preserve the verified targets first.
-# Additional family templates without locally downloaded SHA-256 verification are explicitly
+# Inventory-only layouts and family templates without a trusted single-file pin are explicitly
 # marked verified_hash=False and unavailable for fetch/fit until pinned.
 TARGETS = {
     "olmo2-1b-q4": Target(
@@ -81,7 +90,7 @@ TARGETS = {
         repo="ibm-granite/granite-3.3-2b-instruct-GGUF",
         revision="7cdf86ccd1f1bb3491c9b7017b033f2e51367397",
         stem="granite-3.3-2b-instruct", kv_heads=8, layers=40, head_dim=64,
-        overhead=1280, template="granite",
+        overhead=1280, template="granite", max_ctx=131072,
         developer="IBM", origin="US", license="Apache-2.0", family="granite3",
     ),
     "llama32-3b-q4": Target(
@@ -116,30 +125,51 @@ TARGETS = {
         developer="Mistral AI", origin="EU", license="Apache-2.0", family="mistral",
         verified_hash=False,
     ),
-    "qwen25-3b-q4": Target(
-        "Q4_K_M", 1929903264, "",
-        repo="Qwen/Qwen2.5-3B-Instruct-GGUF", revision="unverified",
-        stem="qwen2.5-3b-instruct", kv_heads=2, layers=36, head_dim=128,
-        overhead=1024, template="chatml",
-        developer="Alibaba", origin="CN", license="Qwen", family="qwen25",
-        verified_hash=False,
-    ),
-    "qwen25-7b-q4": Target(
-        "Q4_K_M", 4683075232, "",
-        repo="Qwen/Qwen2.5-7B-Instruct-GGUF", revision="unverified",
-        stem="qwen2.5-7b-instruct", kv_heads=4, layers=28, head_dim=128,
-        overhead=1536, template="chatml",
-        developer="Alibaba", origin="CN", license="Apache-2.0", family="qwen25",
-        verified_hash=False,
-    ),
-    "qwen25-14b-q4": Target(
-        "Q4_K_M", 8988124064, "",
-        repo="Qwen/Qwen2.5-14B-Instruct-GGUF", revision="unverified",
-        stem="qwen2.5-14b-instruct", kv_heads=8, layers=48, head_dim=128,
-        overhead=2048, template="chatml",
-        developer="Alibaba", origin="CN", license="Apache-2.0", family="qwen25",
-        verified_hash=False,
-    ),
+    # SHA-256 pins from the corresponding repository LFS manifests. No weights in this package.
+    "olmo3-7b-q4": Target(
+        "Q4_K_M", 4471602048, "0de0bc63fae8a73a48e167be48f149c9544bd4af61d223cd3f331c6ea664c5c4",
+        repo="unsloth/Olmo-3-7B-Instruct-GGUF", revision="a2a9ae53f5a95087616b3f45ca96e9d2631344ee",
+        stem="Olmo-3-7B-Instruct", family="olmo3", layers=32, kv_heads=32, max_ctx=65536,
+        overhead=1536, template="embedded"),
+    "granite33-8b-q4": Target(
+        "Q4_K_M", 4942873344, "77bcee066a76dcdd10d0d123c87e32c8ec2c74e31b6ffd87ebee49c9ac215dca",
+        repo="ibm-granite/granite-3.3-8b-instruct-GGUF", revision="e40e9dd739c7be00fa965c16ce167088190ce114",
+        stem="granite-3.3-8b-instruct", developer="IBM", family="granite3", layers=40, kv_heads=8,
+        max_ctx=131072, overhead=1536, template="granite"),
+    "granite4-micro-q4": Target(
+        "Q4_K_M", 1942564512, "bcc78b9b25450101d1ad90d4b9a264e1bac892f534dfb76066f4eec792fdf023",
+        repo="ibm-granite/granite-4.0-h-micro-GGUF", revision="4a3531463f3d8d2294ee6f629e2f691f15f8f5c3",
+        stem="granite-4.0-h-micro", developer="IBM", family="granite4", layers=40, kv_heads=8,
+        head_dim=64, kv_head_sum=32, max_ctx=131072, overhead=1280, recurrent_mib=256, template="embedded"),
+    "granite4-tiny-q4": Target(
+        "Q4_K_M", 4230976352, "5a38b08c441ae1adbafb1d2b8a7167e0d48734d83af68b268cefea1eec553dcd",
+        repo="ibm-granite/granite-4.0-h-tiny-GGUF", revision="240a43d5efe7bdcfa4205b0019bb95e4cc6e5315",
+        stem="granite-4.0-h-tiny", developer="IBM", family="granite4", layers=40, kv_heads=4,
+        kv_head_sum=16, max_ctx=131072, overhead=1536, recurrent_mib=256, template="embedded"),
+    "granite4-small-q4": Target(
+        "Q4_K_M", 19476621984, "23c6019f2e6fa56eb8872ecf8d9d1e4b2ebf3c087fb5275257ea07602d2a38b6",
+        repo="ibm-granite/granite-4.0-h-small-GGUF", revision="6522095069a86fc3186b8632850e4373dd850cac",
+        stem="granite-4.0-h-small", developer="IBM", family="granite4", layers=40, kv_heads=8,
+        kv_head_sum=32, max_ctx=131072, overhead=3072, recurrent_mib=512, template="embedded"),
+    "gpt-oss-120b-mxfp4": Target(
+        "MXFP4", 63387346208, "582bd40f6886200101f4c4ed9f25f3fe80cc14c86e9e2b37746cd8904a0c622d",
+        repo="ggml-org/gpt-oss-120b-GGUF", revision="f59990363fbbb67f01bce03e5e7bf0929e3e320b",
+        stem="gpt-oss-120b", developer="OpenAI", family="gpt-oss", layers=36, kv_heads=8,
+        head_dim=64, max_ctx=131072, overhead=4096, template="embedded"),
+    # Mixed attention layouts and split files are inventory only until verified on the target.
+    "gemma4-e2b-q4": Target(
+        "Q4_K_M", 3106738272, "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8",
+        repo="unsloth/gemma-4-E2B-it-GGUF", revision="0314792d7f1f7e229411f620751375812bb9faf2",
+        stem="gemma-4-E2B-it", developer="Google", family="gemma4", layers=35, kv_heads=1,
+        head_dim=512, max_ctx=131072, overhead=1536, template="embedded", verified_hash=False),
+    "mistral-small4-q4": Target(
+        "UD-Q4_K_M", 7875616+49299298464+24456006464, "",
+        repo="unsloth/Mistral-Small-4-119B-2603-GGUF", revision="bd93c721735aa32c035c0f19e738cb3371fd56ff",
+        stem="Mistral-Small-4-119B-2603", developer="Mistral AI", origin="EU", family="mistral4",
+        layers=36, kv_heads=32, max_ctx=1048576, overhead=4096, template="embedded", verified_hash=False,
+        parts=("fd3cc46082e4e64eb623eea4611b02583d1de4c20a59411bf1820925d5117dfe",
+               "f357d8dc029824fa4515ae60d7a8b7e108546763614f16c00a1b4ea0cd94145c",
+               "9dc960d67fb1ef23029d24878b4cf6c63b743ab26cf9137402549591bd770c50")),
 }
 
 
@@ -172,12 +202,12 @@ def detect_device():
     return {"device": "cpu", "vram_mib": 0, "accelerator": None}
 
 
-def resolve_device(requested="auto", target=None, gpu_layers=None):
+def resolve_device(requested="auto", target=None, gpu_layers=None, *, detected=None):
     if requested not in DEVICES:
         raise ValueError(f"unsupported device {requested!r}, choose from {', '.join(DEVICES)}")
     if gpu_layers is not None and (type(gpu_layers) is not int or gpu_layers < -1):
         raise ValueError("gpu_layers must be -1 (all) or a non-negative integer")
-    detected = detect_device()
+    detected = detected or detect_device()
     if requested == "auto":
         chosen = detected["device"]
     elif requested == "cpu":
@@ -286,23 +316,34 @@ def plan(key, available, cores, budget=None, context=None, threads=None, *,
     if budget is not None:
         usable = min(usable, budget)
     target = TARGETS[key]
-    chosen_device, chosen_layers, accelerator = resolve_device(device, target, gpu_layers)
+    detected = detect_device()
+    chosen_device, chosen_layers, accelerator = resolve_device(device, target, gpu_layers, detected=detected)
     if device in ("cuda", "metal") and not chosen_layers:
         raise ValueError(f"requested device {device} requires GPU offload")
     weights = (target.size + MIB - 1) // MIB
     # With mmap + quantized KV + flash attention, working-set overhead is leaner on q8/q4.
     allowance = target.overhead if kv_type == "f16" else max(448, int(target.overhead * 0.85))
-    options = (4096, 2048, 1024, 512)
-    if context is not None and context not in options:
+    ceiling = min(target.max_ctx, 131072)
+    if context is not None and (type(context) is not int or not 512 <= context <= ceiling):
         raise ValueError("unsupported context")
-    bytes_per_val = KV_BYTES[kv_type]
+    options = sorted({min(ceiling, 32768), *(n for n in (512,1024,2048,4096,8192,16384) if n <= ceiling)}, reverse=True)
+    heads = target.kv_head_sum or target.layers * target.kv_heads
+    width = target.head_dim + (target.value_dim or target.head_dim)
+    discrete = chosen_device == "cuda"
+    free = detected.get("vram_mib") or 0
+    # Approximate layer split including the output matrix. Metal uses host memory.
+    fraction = (1 if chosen_layers == -1 else min(1, chosen_layers / (target.layers + 1))) if discrete else 0
+    import math
     for tokens in options if context is None else [context]:
-        cache = int(tokens * 2 * target.layers * target.kv_heads * target.head_dim * bytes_per_val) // MIB
-        estimate = weights + cache + allowance
-        if estimate <= usable:
+        cache = math.ceil(tokens * heads * width * KV_BYTES[kv_type] / MIB)
+        allocated = weights + cache + target.recurrent_mib
+        vram = math.ceil(allocated * fraction) + 512 if discrete else 0
+        estimate = math.ceil(allocated * (1 - fraction)) + allowance
+        if estimate <= usable and vram <= free:
             break
-    fits = target.verified_hash and (estimate <= usable)
-    status = "unverified_hash" if not target.verified_hash else ("fits" if fits else "insufficient_ram")
+    fits = target.verified_hash and estimate <= usable and vram <= free
+    status = ("unverified_hash" if not target.verified_hash else "insufficient_vram" if vram > free
+              else "fits" if fits else "insufficient_ram")
     default_threads = min(6, cores) if chosen_device == "cpu" else min(4, cores)
     return dict(
         target=key,
@@ -316,9 +357,12 @@ def plan(key, available, cores, budget=None, context=None, threads=None, *,
         usable_mib=usable,
         weights_mib=weights,
         kv_mib=cache,
+        recurrent_mib=target.recurrent_mib,
         kv_type=kv_type,
         runtime_allowance_mib=allowance,
         estimated_mib=estimate,
+        estimated_vram_mib=vram,
+        available_vram_mib=free if discrete else None,
         context=tokens,
         threads=threads or default_threads,
         device=chosen_device,
@@ -329,7 +373,10 @@ def plan(key, available, cores, budget=None, context=None, threads=None, *,
     )
 
 
-def peak_mib():
+def peak_mib(engine=None):
+    if isinstance(engine, (LlamaServerBackend, MlxOmlxBackend, VllmBackend)) and engine.child:
+        info = engine.process.memory_info()
+        return round(getattr(info, "peak_wset", info.rss) / MIB, 1)
     if sys.platform == "win32":
         import psutil
         return round(psutil.Process().memory_info().peak_wset / MIB, 1)
@@ -405,285 +452,11 @@ def _format_messages(model, template, instruction, text, history=None):
     return tokens
 
 
-class _GenerationCancelled(RuntimeError):
-    """Cancellation is distinct from a normal end token and a decoding failure."""
-
-
-class Engine:
-    def __init__(self, path, settings):
-        try:
-            import llama_cpp
-        except (ImportError, OSError) as exc:
-            raise ValueError("local llama-cpp-python runtime unavailable, check the install") from exc
-        if not runtime_compatible(llama_cpp.__version__):
-            raise ValueError(
-                f"llama-cpp-python {llama_cpp.__version__} does not match the pinned runtime "
-                f"(tested Windows AVX2 default is {RUNTIME})"
-            )
-        self.runtime_version = llama_cpp.__version__
-        self.context = settings["context"]
-        self.max_output_tokens = settings.get("max_output_tokens", OUTPUT_TOKENS)
-        self.kv_type = settings.get("kv_type", "q8")
-        self.device = settings.get("device", "cpu")
-        self.gpu_layers = settings.get("gpu_layers", 0)
-        self.template = TARGETS[settings["target"]].template
-        self._prefix_cache = {}
-        self._gbnf_cache = {}
-        self._llama_cpp = llama_cpp
-
-        use_gpu = self.device in ("metal", "cuda") and self.gpu_layers != 0
-        if use_gpu and hasattr(llama_cpp, "llama_supports_gpu_offload") and not llama_cpp.llama_supports_gpu_offload():
-            if settings.get("device_requested") in ("metal", "cuda"):
-                raise RuntimeError(f"installed llama-cpp-python build does not support {self.device} offload")
-            use_gpu = False
-            self.device = "cpu"
-            self.gpu_layers = 0
-
-        kv_enum = {
-            "f16": getattr(llama_cpp, "GGML_TYPE_F16", 1),
-            "q8": getattr(llama_cpp, "GGML_TYPE_Q8_0", 8),
-            "q4": getattr(llama_cpp, "GGML_TYPE_Q4_0", 2),
-        }[self.kv_type]
-
-        try:
-            import psutil
-            phys_cores = psutil.cpu_count(logical=False) or settings["threads"]
-        except ImportError:
-            phys_cores = settings["threads"]
-        batch_threads = max(settings["threads"], min(phys_cores, 12))
-        n_batch = min(256, self.context)
-        n_ubatch = min(128, n_batch)
-
-        kwargs = dict(
-            model_path=str(path),
-            n_ctx=self.context,
-            n_batch=n_batch,
-            n_ubatch=n_ubatch,
-            n_threads=settings["threads"],
-            n_threads_batch=batch_threads,
-            n_gpu_layers=self.gpu_layers if use_gpu else 0,
-            offload_kqv=use_gpu,
-            op_offload=use_gpu,
-            use_mmap=True,
-            use_mlock=False,
-            flash_attn=(self.kv_type != "f16") or use_gpu,
-            no_perf=True,
-            verbose=False,
-        )
-        if self.kv_type != "f16":
-            kwargs["type_k"] = kv_enum
-            kwargs["type_v"] = kv_enum
-
-        start = perf_counter()
-        try:
-            self.model = llama_cpp.Llama(**kwargs)
-        except OSError as exc:
-            hint = (
-                " On Windows AVX2 hosts, llama-cpp-python 0.3.29/0.3.38 CPU wheels can fail with "
-                "illegal instructions; install 0.3.19."
-                if sys.platform == "win32" else ""
-            )
-            raise RuntimeError(
-                f"local model load failed, check the wheel instruction set against your CPU.{hint}"
-            ) from exc
-        except Exception as exc:
-            raise RuntimeError("could not load the selected local model") from exc
-        self.load_ms = round(1000 * (perf_counter() - start))
-
-    def _prefix_tokens(self, instruction, history=None, examples=None):
-        """Cache tokenized shared system + examples + prior turns prefix for KV reuse."""
-        ex_turns = []
-        if examples:
-            for ex in examples:
-                ex_turns.append(("user", ex["text"]))
-                ex_turns.append(("assistant", json.dumps(ex["approved"])))
-        prior = ex_turns + (list(history[:-1]) if history else [])
-        key = (self.template, instruction, tuple(prior))
-        cached = self._prefix_cache.get(key)
-        if cached is not None:
-            return cached
-        if len(self._prefix_cache) >= 16:
-            self._prefix_cache.clear()
-        if self.template == "granite":
-            tokens = []
-            for role, content in [("system", instruction), *prior]:
-                tokens.extend(self.model.tokenize(f"<|start_of_role|>{role}<|end_of_role|>".encode("utf-8"), add_bos=False, special=True))
-                tokens.extend(self.model.tokenize(content.encode("utf-8"), add_bos=False, special=False))
-                tokens.extend(self.model.tokenize(b"<|end_of_text|>\n", add_bos=False, special=True))
-            tokens.extend(self.model.tokenize(b"<|start_of_role|>user<|end_of_role|>", add_bos=False, special=True))
-        elif self.template == "olmo":
-            parts = [f"<|system|>\n{instruction}"]
-            for role, content in prior:
-                parts.append(f"<|{role}|>\n{content}")
-            parts.append("<|user|>\n")
-            tokens = [self.model.token_eos()] + self.model.tokenize("\n".join(parts).encode("utf-8"), add_bos=False, special=False)
-        elif self.template == "chatml":
-            tokens = []
-            for role, content in [("system", instruction), *prior]:
-                tokens.extend(self.model.tokenize(f"<|im_start|>{role}\n".encode("utf-8"), add_bos=False, special=True))
-                tokens.extend(self.model.tokenize(content.encode("utf-8"), add_bos=False, special=False))
-                tokens.extend(self.model.tokenize(b"<|im_end|>\n", add_bos=False, special=True))
-            tokens.extend(self.model.tokenize(b"<|im_start|>user\n", add_bos=False, special=True))
-        elif self.template == "llama3":
-            tokens = [self.model.token_bos()]
-            for role, content in [("system", instruction), *prior]:
-                tokens.extend(self.model.tokenize(f"<|start_header_id|>{role}<|end_header_id|>\n\n".encode("utf-8"), add_bos=False, special=True))
-                tokens.extend(self.model.tokenize(content.encode("utf-8"), add_bos=False, special=False))
-                tokens.extend(self.model.tokenize(b"<|eot_id|>", add_bos=False, special=True))
-            tokens.extend(self.model.tokenize(b"<|start_header_id|>user<|end_header_id|>\n\n", add_bos=False, special=True))
-        else:
-            tokens = None
-        self._prefix_cache[key] = tokens
-        return tokens
-
-    def tokens(self, instruction, text, reserve=None, history=None, examples=None):
-        reserve = self.max_output_tokens if reserve is None else reserve
-        prefix = self._prefix_tokens(instruction, history, examples)
-        if prefix is not None:
-            user_text = history[-1][1] if history else text
-            if self.template == "granite":
-                tokens = (
-                    prefix
-                    + self.model.tokenize(user_text.encode("utf-8"), add_bos=False, special=False)
-                    + self.model.tokenize(b"<|end_of_text|>\n<|start_of_role|>assistant<|end_of_role|>", add_bos=False, special=True)
-                )
-            elif self.template == "olmo":
-                tokens = prefix + self.model.tokenize(f"{user_text}\n<|assistant|>\n".encode("utf-8"), add_bos=False, special=False)
-            elif self.template == "chatml":
-                tokens = (
-                    prefix
-                    + self.model.tokenize(user_text.encode("utf-8"), add_bos=False, special=False)
-                    + self.model.tokenize(b"<|im_end|>\n<|im_start|>assistant\n", add_bos=False, special=True)
-                )
-            elif self.template == "llama3":
-                tokens = (
-                    prefix
-                    + self.model.tokenize(user_text.encode("utf-8"), add_bos=False, special=False)
-                    + self.model.tokenize(b"<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n", add_bos=False, special=True)
-                )
-            else:
-                merged = []
-                if examples:
-                    for ex in examples:
-                        merged.extend([("user", ex["text"]), ("assistant", json.dumps(ex["approved"]))])
-                merged.extend(history if history else [("user", text)])
-                tokens = _format_messages(self.model, self.template, instruction, text, merged)
-        else:
-            merged = []
-            if examples:
-                for ex in examples:
-                    merged.extend([("user", ex["text"]), ("assistant", json.dumps(ex["approved"]))])
-            merged.extend(history if history else [("user", text)])
-            tokens = _format_messages(self.model, self.template, instruction, text, merged)
-        if len(tokens) + reserve > self.context:
-            raise ValueError(f"input exceeds the fitted context with {reserve} tokens reserved")
-        return tokens
-
-    def _grammar_for(self, schema):
-        from llama_cpp import LlamaGrammar
-        from llama_cpp.llama_grammar import json_schema_to_gbnf
-
-        # Field order in JSON Schema directly controls autoregressive GBNF field order; never sort_keys!
-        key = json.dumps(schema, separators=(",", ":"))
-        gbnf = self._gbnf_cache.get(key)
-        if gbnf is None:
-            if len(self._gbnf_cache) >= 32:
-                self._gbnf_cache.clear()
-            gbnf = json_schema_to_gbnf(key)
-            self._gbnf_cache[key] = gbnf
-        return LlamaGrammar.from_string(gbnf, verbose=False)
-
-    def prime(self, instruction, examples=None):
-        """Prefill only the shared prefix. Sampling starts with the first actual request."""
-        tokens = self._prefix_tokens(instruction, examples=examples)
-        if tokens:
-            if len(tokens) >= self.context:
-                raise ValueError("system prompt exceeds the fitted context")
-            self.model.reset()
-            self.model.eval(tokens)
-
-    def _decode(self, tokens, *, cancelled=None, on_token=None, **options):
-        from llama_cpp import StoppingCriteriaList
-
-        interrupted = False
-
-        def stop(*_):
-            nonlocal interrupted
-            interrupted = interrupted or bool(cancelled and cancelled())
-            return interrupted
-
-        if stop():
-            raise _GenerationCancelled("cancelled")
-        response = self.model.create_completion(
-            prompt=tokens, stopping_criteria=StoppingCriteriaList([stop]),
-            stream=on_token is not None, **options,
-        )
-        if on_token is None:
-            # llama.cpp uses the normal "stop" reason for a stopping criterion too.
-            if stop():
-                raise _GenerationCancelled("cancelled")
-            self.completion_tokens = (response.get("usage") or {}).get("completion_tokens")
-            return response["choices"][0]
-        parts = []
-        finish = None
-        self.completion_tokens = 0
-        for chunk in response:
-            if stop():
-                raise _GenerationCancelled("cancelled")
-            choice = chunk["choices"][0]
-            piece = choice["text"]
-            if piece:
-                parts.append(piece)
-                # A decoded UTF-8 fragment can span several sampled tokens. The KV
-                # position excludes the current sample, which has not been fed back yet.
-                self.completion_tokens = max(self.completion_tokens, self.model.n_tokens - len(tokens) + 1)
-                on_token(piece, self.completion_tokens)
-            finish = choice.get("finish_reason") or finish
-        if stop():
-            raise _GenerationCancelled("cancelled")
-        return {"text": "".join(parts), "finish_reason": finish}
-
-    def complete(self, instruction, text, limit, grammar=None, cancelled=None, history=None, *, on_token=None):
-        from llama_cpp import LlamaGrammar
-        tokens = self.tokens(instruction, text, reserve=limit, history=history)
-        constraints = LlamaGrammar.from_string(grammar, verbose=False) if grammar else None
-        choice = self._decode(
-            tokens, grammar=constraints, temperature=0, seed=42, cancelled=cancelled, on_token=on_token,
-            repeat_penalty=1.05, max_tokens=limit,
-            stop=["<|endoftext|>", "<|end_of_text|>", "<|user|>", "<|im_end|>", "<|eot_id|>", "<end_of_turn>"],
-        )
-        if choice["finish_reason"] != "stop" or not choice["text"].strip():
-            raise RuntimeError("incomplete response, shorten the request or split the task")
-        return choice["text"].strip()
-
-    def generate(self, tokens, schema, *, temperature=0.0, seed=42, max_tokens=None,
-                 on_token=None, cancelled=None):
-        limit = self.max_output_tokens if max_tokens is None else max_tokens
-        start = perf_counter()
-        try:
-            choice = self._decode(
-                tokens, grammar=self._grammar_for(schema), temperature=temperature, seed=seed,
-                max_tokens=limit, repeat_penalty=1.0, on_token=on_token, cancelled=cancelled,
-            )
-            if choice["finish_reason"] != "stop":
-                raise RuntimeError("incomplete generation")
-            return choice["text"], round(1000 * (perf_counter() - start))
-        except _GenerationCancelled:
-            raise
-        except Exception as exc:
-            if cancelled and cancelled():
-                raise _GenerationCancelled("cancelled") from exc
-            raise RuntimeError("local generation failed or exceeded its limit") from exc
-
-    def close(self):
-        if hasattr(self, "model") and self.model is not None:
-            self.model.close()
-            self.model = None
-
-
 def validate_loopback_endpoint(endpoint):
     parsed = urlparse(endpoint)
-    if parsed.scheme not in ("http", "https") or parsed.hostname not in _LOOPBACK_HOSTS:
+    if (parsed.scheme not in ("http", "https") or parsed.hostname not in _LOOPBACK_HOSTS
+            or parsed.username is not None or parsed.password is not None or parsed.fragment
+            or parsed.query or "\\" in endpoint or any(ord(c) <= 32 for c in endpoint)):
         raise ValueError(
             "openai-compat backend is restricted to loopback (http://127.0.0.1:... or http://localhost:...); "
             "hosted inference is not permitted"
@@ -703,7 +476,7 @@ def _strict_compatible(schema):
     return "items" not in schema or _strict_compatible(schema["items"])
 
 
-class OpenAICompatEngine:
+class OpenAICompatEngine(VolatileCache):
     """Optional loopback-only OpenAI-compatible runtime backend (Ollama, llama-server, vLLM, LM Studio).
 
     Warning: a live local server cannot be SHA-256 weight-pinned like a local GGUF file.
@@ -747,24 +520,81 @@ class OpenAICompatEngine:
             raise ValueError(f"input exceeds the fitted context with {limit} tokens reserved")
         return count
 
-    def _post(self, payload):
-        from urllib.error import HTTPError, URLError
-        from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+    def tokenize(self, messages):
+        # This API takes messages natively. Do not invent a device tokenizer.
+        self.prompt_budget(messages)
+        return messages
 
-        class NoRedirect(HTTPRedirectHandler):
-            def redirect_request(self, *args):
-                return None
+    def prime_prefix(self, prefix_id, messages):
+        self.tokenize(messages)
 
-        url = self.endpoint + ("/chat/completions" if self.endpoint.endswith("/v1") else "/v1/chat/completions")
-        data = json.dumps(payload).encode("utf-8")
-        req = Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
+    def prime(self, instruction, examples=None):
+        self.tokens(instruction, "", examples=examples)
+
+    def _read(self, payload, streaming=False):
+        from http.client import HTTPConnection, HTTPSConnection
+        parsed = urlparse(self.endpoint)
+        host = "127.0.0.1" if parsed.hostname == "localhost" else parsed.hostname
+        conn = (HTTPSConnection if parsed.scheme == "https" else HTTPConnection)(host, parsed.port, timeout=120)
+        path = parsed.path + ("/chat/completions" if parsed.path.endswith("/v1") else "/v1/chat/completions")
+        self.connection = conn
         try:
-            with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=120) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except (HTTPError, URLError, OSError, ValueError) as exc:
-            raise RuntimeError(f"local server call failed at {url}: {exc}") from exc
+            conn.request("POST", path, json.dumps(payload).encode(),
+                         {"Content-Type":"application/json", "Connection":"close"})
+            with conn.getresponse() as response:
+                if response.status != 200:
+                    raise RuntimeError("local server rejected the request")
+                if streaming:
+                    yield from events(response)
+                else:
+                    raw = response.read((4 << 20) + 1)
+                    if len(raw) > 4 << 20:
+                        raise RuntimeError("oversized local response")
+                    yield json.loads(raw)
+        finally:
+            conn.close()
+            self.connection = None
 
-    def generate(self, messages, schema, *, temperature=0.0, seed=42, max_tokens=None):
+    def _post(self, payload):
+        try:
+            return list(self._read(payload))[0]
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("local server unavailable") from exc
+
+    def _stream(self, payload, on_token, cancelled):
+        chunks = []
+        finished = False
+        usage = None
+        for frame in interruptible(lambda:self._read(dict(payload, stream=True), True), cancelled, self.close):
+            if frame.get("usage"):
+                usage = frame["usage"]
+            if frame.get("choices") == [] and usage:
+                continue
+            choices = frame.get("choices")
+            if finished or not isinstance(choices, list) or len(choices) != 1:
+                raise RuntimeError("malformed local stream")
+            choice = choices[0]
+            piece = choice.get("delta", {}).get("content")
+            if piece:
+                chunks.append(piece)
+                if on_token:
+                    on_token(piece, len(chunks))
+            if choice.get("finish_reason") is not None:
+                if choice["finish_reason"] != "stop":
+                    raise RuntimeError("incomplete generation")
+                finished = True
+        if not finished:
+            raise RuntimeError("incomplete generation")
+        return {"usage":usage, "choices":[{"finish_reason":"stop","message":{"content":"".join(chunks)}}]}
+
+    def generate(self, messages, schema=None, *, grammar_spec=None, temperature=0.0, seed=42, max_tokens=None,
+                 on_token=None, cancelled=None, deterministic_audit=False, speculative_mode="none"):
+        if deterministic_audit or speculative_mode != "none":
+            raise ValueError("unmanaged servers cannot attest decoding settings")
+        if grammar_spec is not None:
+            schema = grammar_spec
+        if not isinstance(schema, dict):
+            raise ValueError("compatibility generation requires a JSON schema")
         limit = self.max_output_tokens if max_tokens is None else max_tokens
         start = perf_counter()
         payload = {
@@ -778,7 +608,7 @@ class OpenAICompatEngine:
                 "json_schema": {"name": "carryform_decision", "strict": _strict_compatible(schema), "schema": schema},
             },
         }
-        body = self._post(payload)
+        body = self._stream(payload, on_token, cancelled) if on_token or cancelled else self._post(payload)
         self.completion_tokens = None
         if not isinstance(body, dict):
             raise RuntimeError("malformed local server response")
@@ -798,4 +628,6 @@ class OpenAICompatEngine:
             raise RuntimeError("malformed local server response") from exc
 
     def close(self):
-        return None
+        connection = getattr(self, "connection", None)
+        if connection:
+            connection.close()

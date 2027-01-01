@@ -88,7 +88,10 @@ class LocalWorkflow(unittest.TestCase):
         rows = json.loads(out)["candidates"]
         self.assertEqual([r["target"] for r in rows], list(cpu.TARGETS))
         self.assertEqual([r["fits"] for r in rows], [True] + [False] * (len(cpu.TARGETS) - 1))
-        self.assertTrue(all(not r["verified_hash"] for r in rows[4:]))
+        self.assertEqual({r["target"] for r in rows if r["verified_hash"]},
+                         {"olmo2-1b-q4","olmo2-1b-q8","olmo2-7b-q4","granite33-2b-q4","olmo3-7b-q4",
+                          "granite33-8b-q4","granite4-micro-q4","granite4-tiny-q4","granite4-small-q4",
+                          "gpt-oss-120b-mxfp4"})
         cpu.host.assert_called_once()
         self.assertEqual(self.cli("plan", "--budget-mib", 1)[0], 2)
         self.engine.generate.assert_not_called()

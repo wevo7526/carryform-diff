@@ -6,3 +6,5 @@ include carryform_diff.py
 recursive-include tests *.py
 prune private
 global-exclude *.gguf *.jsonl *.env *.tar.gz *.pem
+include native/Cargo.toml native/Cargo.lock
+recursive-include native/src *.rs
