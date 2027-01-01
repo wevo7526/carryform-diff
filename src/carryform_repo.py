@@ -154,12 +154,16 @@ class Repository:
         self.pending = {n:t for n,t in self.pending.items() if t != self.selected[n].text}
         self.reviewed = None
 
-    def diff(self):
+    def diff(self, path=None):
+        if path is not None and path not in self.pending:
+            raise ValueError("Choose a pending file from /changes.")
         def lines(data):
             return [s if s.endswith("\n") else s+"\n\\ No newline at end of file\n"
                     for s in data.decode("utf-8-sig").splitlines(True)]
         parts = []
         for name, text in self.pending.items():
+            if path is not None and path != name:
+                continue
             s = self.selected[name]
             parts.extend(unified_diff(lines(s.original),lines(s.render(text)), "a/"+name, "b/"+name))
         return "".join(parts)
@@ -279,16 +283,32 @@ class Repository:
                 raise ValueError("Use /replace OLD => NEW with a literal found in selected text.")
             self.stage({n:self.current(n).replace(before,after) for n in self.selected})
             say(f"  {len(self.pending)} pending files. Review with /diff.")
+        elif key=="/changes":
+            if not self.pending:
+                say("  No pending edits.")
+            for name in self.pending:
+                lines = self.diff(name).splitlines()[2:]
+                plus = sum(s.startswith("+") for s in lines)
+                minus = sum(s.startswith("-") for s in lines)
+                say(f"  +{plus:<5} -{minus:<5} {name}")
         elif key=="/diff":
-            say(self.diff() or "No pending edits.")
-            self.reviewed = self.pending.copy()
+            say(self.diff(arg or None) or "No pending edits.")
+            if not arg:
+                self.reviewed = self.pending.copy()
         elif key in ("/apply","/undo"):
+            if arg:
+                raise ValueError("Use "+key+" alone for the entire batch.")
             count = self.apply(undo=key=="/undo")
             say(f"  Updated {count} working tree files. Git index unchanged.")
         elif key=="/discard":
-            self.pending.clear()
+            if arg:
+                if arg not in self.pending:
+                    raise ValueError("Choose a pending path from /changes.")
+                del self.pending[arg]
+            else:
+                self.pending.clear()
             self.reviewed = None
-            say("  Discarded pending changes.")
+            say("  Discarded "+arg if arg else "  Discarded pending changes.")
         elif key=="/check":
             self.guard({n:s.original for n,s in self.selected.items()})
             for n,s in self.selected.items():
@@ -315,6 +335,7 @@ HELP = """
   /tree [PATH]   /map [PATH]   /find TEXT    Browse files, Python symbols or usages
   /more          /read PATH[:START-END]      Page results or inspect numbered lines
   /add PATH[:START-END]   /drop PATH         Select one range per tracked file
+  /models                                     List installed models and saved step targets
   /context       /check                      Inspect selection and check Python/JSON
   /connect       /plan GOAL  (or type GOAL)  Plan with selected context on this PC
   /workflow NAME    /run [TASK]              Inspect then run a saved Companion map
@@ -322,5 +343,6 @@ HELP = """
   /implement TASK                            Propose edits for every selected file
   /replace BEFORE => AFTER                   Literal change across the selection
   /review [QUESTION]                         Review pending diff or selected sources
-  /diff          /apply    /discard          Review then write, or discard proposals
+  /changes       /diff [PATH]                Inspect a summary or one file
+  /diff          /apply    /discard [PATH]   Review the full batch before writing
   /undo          /leave                      Undo last batch or close repository"""

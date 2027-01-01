@@ -45,6 +45,7 @@ HELP = """
   /files [NAME]       List or attach a file from the shared workspace
   /paste              Enter multiple lines and finish with a single dot
   /clear              Discard staged input and the current result
+  /models             Inspect installed models and the fixed model for each step
   /hardware           Show RAM, CPU, device, model and context
   /set KEY VALUE      threads, device or kv_type. Direct mode adds gpu_layers and budget
   /load  /unload      Load the selected model or release idle memory
@@ -58,6 +59,9 @@ HELP = """
 class Terminal:
     def __init__(self):
         self.engine = None
+        self.editor = None
+        self.workflow_names = []
+        self.last_model = ""
         self.repo = self.direct = None
         self.task = "planning"
         self.flow = None
@@ -95,6 +99,9 @@ class Terminal:
     def diff(self):
         change = self.proposal and self.proposal["result"].get("patch")
         if change:
+            if self.editor:
+                self.editor.patch(change)
+                return
             for line in change.splitlines():
                 say(line,color="32" if line.startswith("+") else "31" if line.startswith("-") else "0")
         else:
@@ -161,6 +168,8 @@ class Terminal:
         if self.engine:
             self.engine.close()
         self.engine = engine
+        self.workflow_names = []
+        self.last_model = ""
         self.flow = None
         self.task = "migrated" if isinstance(engine,Recipe) else "planning"
         self.clear()
@@ -171,10 +180,39 @@ class Terminal:
             raise ValueError("Use /connect for the shared workspace.")
         return self.engine
 
+    def model_label(self):
+        if self.flow:
+            return " → ".join(plain(step["target"]) for step in self.flow["steps"])
+        if self.repo and self.repo.target:
+            return plain(self.repo.target)
+        if isinstance(self.engine,Recipe):
+            return plain(self.engine.spec["target"])
+        return self.last_model or ("Companion" if self.engine else "no model")
+
+    def models(self):
+        if self.direct or isinstance(self.engine,Recipe):
+            say("  Fixed target   "+self.model_label())
+            return
+        if not self.engine:
+            say("  /connect to list Companion models or /open DIR for a fitted recipe.")
+            return
+        state = self.companion().status()
+        self.last_model = state["target"]
+        header("Local models")
+        for target in state["models"]:
+            kind = "active" if target==state.get("active_target") else "installed"
+            say(f"  {target}  /  {kind}"+("  /  default" if target==state["target"] else ""))
+        if self.flow:
+            for index, step in enumerate(self.flow["steps"],1):
+                say(f"  {index:02}  {step['workflow']}  →  {step['target']}")
+        if self.repo and self.repo.target:
+            say("  Repository pin  /  "+self.repo.target)
+
     def status(self):
         header("Local inference")
         if isinstance(self.engine,Companion):
             s = self.engine.status()
+            self.last_model = s["target"]
             h = s.get("machine",{})
             say(f"  {h.get('cores','?')} cores  /  {h.get('available','?')} MiB free  /  {h.get('process','?')} MiB worker")
             say(f"  {s['target']}  /  {s.get('effective_device') or s['device']}  /  {'loaded' if s['loaded'] else 'loading' if s['loading'] else 'idle'}")
@@ -204,6 +242,7 @@ class Terminal:
         if not client.status().get("recipe"):
             available.remove("migrated")
         flows = client.do("workflows")["flows"]
+        self.workflow_names = available + [f["title"] for f in flows]
         if not name:
             say("  "+", ".join(available))
             for row in flows:
@@ -279,11 +318,15 @@ class Terminal:
         uid = row["id"]
         say(f"  Running {uid}  /  Ctrl+C to cancel",color="32")
         try:
-            while True:
-                job = client.do("get",id=uid)
-                if job["state"] not in ("queued","running"):
-                    break
-                time.sleep(.4)
+            if self.editor:
+                say("  Provisional output",color="90")
+                client.watch(uid)
+            else:
+                while True:
+                    job = client.do("get",id=uid)
+                    if job["state"] not in ("queued","running"):
+                        break
+                    time.sleep(.4)
         except KeyboardInterrupt:
             client.do("cancel",id=uid)
             raise
@@ -293,16 +336,20 @@ class Terminal:
     def command(self, line):
         key, _, arg = line.strip().partition(" ")
         arg = arg.strip()
+        if key=="/accept" and arg:
+            raise ValueError("Use /accept alone to save the proposed edit.")
         if self.proposal and key in ("/repo","/file","/files","/workflow","/resume","/show","/open","/connect","/review","/code"):
             raise ValueError("Use /accept or /discard before switching context.")
         if key in ("/quit","/exit"):
             return False
-        if self.repo and key=="/leave":
+        if key=="/models":
+            self.models()
+        elif self.repo and key=="/leave":
             if self.repo.pending:
                 raise ValueError("First /apply or /discard the pending edits.")
             if self.direct:
                 self.direct.close()
-            self.direct = self.repo = None
+            self.direct = self.repo = self.flow = None
         elif self.repo and key=="/help":
             say(repo.HELP)
         elif self.repo and not self.direct and key=="/workflow":
@@ -320,7 +367,8 @@ class Terminal:
             say(f"  {self.flow['title']} · {len(self.flow['steps'])} steps · {len(source)} characters")
             self.run(source)
         elif self.repo and (self.direct or key not in ("/connect","/hardware","/history","/show","/load","/unload")):
-            self.repo.command(line,say,self.generate)
+            render = self.editor.patch if self.editor and key=="/diff" else say
+            self.repo.command(line,render,self.generate)
         elif key=="/repo":
             if isinstance(self.engine,Recipe) or not arg:
                 raise ValueError("Start a new session with tui --repo PATH.")
@@ -329,7 +377,8 @@ class Terminal:
             self.task,self.flow = "planning",None
             header("REPOSITORY   /   "+self.repo.root.name)
             say("  Only select authorized text. Model requests include paths and selections in local history.")
-            say(repo.HELP)
+            if not self.editor:
+                say(repo.HELP)
         elif key == "/help":
             say(HELP)
         elif key == "/open":
@@ -450,6 +499,7 @@ class Terminal:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory",nargs="?",type=Path,help="existing fitted local recipe")
+    parser.add_argument("--plain", action="store_true", help="use line input without the interactive editor")
     parser.add_argument("--code",nargs="?",const="",metavar="FILE.py",help="pair and start an edit session")
     parser.add_argument("--repo",type=Path,help="trusted Git checkout for repository tools")
     parser.add_argument("--model",type=Path,help="existing local GGUF for direct repository inference")
@@ -460,9 +510,23 @@ def main(argv=None):
     if bool(args.model)!=bool(args.target) or (args.model and not args.repo):
         parser.error("Use --model and --target together with --repo.")
     term = Terminal()
-    header("CARRYFORM   /   LOCAL")
-    say("  Workflows on this machine    /help commands    /quit exit")
-    say("  Use /open DIR for a fitted GGUF or /connect to join a workspace.")
+    editor = None
+    if not args.plain and sys.stdin.isatty() and sys.stdout.isatty() and os.getenv("TERM")!="dumb":
+        try:
+            from carryform_terminal.console import Console
+        except ModuleNotFoundError as exc:
+            if exc.name not in ("prompt_toolkit","wcwidth"):
+                raise
+            say("  Basic input · install Carryform Local with its terminal dependencies for the editor.")
+        else:
+            editor = Console(term)
+            term.editor = editor
+    if editor:
+        editor.welcome()
+    else:
+        header("CARRYFORM   /   LOCAL")
+        say("  Workflows on this machine    /help commands    /quit exit")
+        say("  Use /open DIR for a fitted GGUF or /connect to join a workspace.")
     failed = False
     try:
         while True:
@@ -489,7 +553,7 @@ def main(argv=None):
                 if term.repo:
                     name = term.repo.root.name
                     count = f" · {len(term.repo.selected)} selected · {len(term.repo.pending)} changes"
-                line = input("\n  "+plain(name)+count+" > ")
+                line = editor.read() if editor else input("\n  "+plain(name)+count+" > ")
                 if line.strip()=="/paste":
                     say("  Finish with a single dot on its own line.")
                     lines = []
@@ -499,8 +563,12 @@ def main(argv=None):
                         term.repo.command("/plan "+"\n".join(lines),say,term.generate)
                     else:
                         term.run("\n".join(lines))
-                elif not term.command(line):
-                    break
+                else:
+                    started = time.monotonic()
+                    if not term.command(line):
+                        break
+                    if editor and time.monotonic()-started>=1:
+                        say(f"  Completed in {time.monotonic()-started:.1f}s",color="90")
             except KeyboardInterrupt:
                 say("\n  Interrupted. Check /history for any submitted task.")
             except EOFError:
