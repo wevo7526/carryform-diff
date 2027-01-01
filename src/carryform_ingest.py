@@ -31,12 +31,17 @@ BUNDLE_FILES = (
     "handoff.json",
 )
 _SECRET_HEADERS = frozenset((
+    "access_token", "refresh_token", "client_secret", "api_key", "aws_secret_access_key",
     "x-api-key", "authorization", "api-key", "cookie", "set-cookie", "proxy-authorization",
 ))
 _SECRET_PATTERNS = (
     re.compile(r"sk-ant-[A-Za-z0-9_-]{12,}"),
     re.compile(r"sk-[A-Za-z0-9_-]{20,}"),
-    re.compile(r"Bearer\s+[A-Za-z0-9._-]{16,}"),
+    re.compile(r"(?i)Bearer\s+[A-Za-z0-9._~+/-]{12,}=*"),
+    re.compile(r"(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|ya29\.[A-Za-z0-9._-]{10,}"),
+    re.compile(r"(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{12,}"),
+    re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+"),
+    re.compile(r"(?i)(?:AccountKey|SharedAccessSignature|sig)=[^\s;&]+"),
 )
 
 
@@ -54,7 +59,7 @@ def scrub_secrets(value):
         for k, v in value.items():
             if isinstance(k, str) and k.lower() in _SECRET_HEADERS:
                 continue
-            out[k] = scrub_secrets(v)
+            out[scrub_secrets(k)] = scrub_secrets(v)
         return out
     return value
 
@@ -418,7 +423,7 @@ def export_bundle(root, output_path, *, sign_key=None):
         "signature_notice": "A signature proves bundle origin only, not data permission or release approval.",
         "files": files_meta,
     }
-    canonical = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    canonical = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     manifest_sha256 = hashlib.sha256(canonical).hexdigest()
     envelope = {"manifest": manifest, "manifest_sha256": manifest_sha256, "signature": None}
 
@@ -462,6 +467,64 @@ def export_bundle(root, output_path, *, sign_key=None):
         "weights_excluded": True,
         "signature_notice": manifest["signature_notice"],
     }
+
+
+MAX_RESPONSE = 16 << 20
+
+
+def assembled_events(body):
+    """Capture completed tool responses only. Redact after combining split arguments."""
+    blocks = {}
+    model = stop = None
+    calls = {}
+    complete = False
+    for frame in body.decode("utf-8-sig").replace("\r\n", "\n").split("\n\n"):
+        data = "\n".join(s[5:].lstrip() for s in frame.splitlines() if s.startswith("data:"))
+        if not data:
+            continue
+        if data == "[DONE]":
+            complete = True
+            break
+        event = json.loads(data)
+        kind = event.get("type")
+        if kind == "message_start":
+            model = event["message"]["model"]
+        elif kind == "content_block_start":
+            item = event["content_block"]
+            if item["type"] == "tool_use":
+                blocks[event["index"]] = (item, [])
+        elif kind == "content_block_delta" and event["index"] in blocks:
+            blocks[event["index"]][1].append(event["delta"]["partial_json"])
+        elif kind == "message_delta":
+            stop = event["delta"].get("stop_reason")
+        elif kind == "message_stop":
+            complete = True
+        elif "choices" in event:
+            model = event.get("model", model)
+            for choice in event["choices"]:
+                tool.check(choice["index"] == 0, "multiple streamed choices")
+                stop = choice.get("finish_reason") or stop
+                for item in choice["delta"].get("tool_calls", []):
+                    parts = calls.setdefault(item["index"], {"id":"", "name":"", "arguments":[]})
+                    parts["id"] += item.get("id", "")
+                    parts["name"] += item["function"].get("name", "")
+                    parts["arguments"].append(item["function"].get("arguments", ""))
+    tool.check(complete and model and bool(blocks) != bool(calls), "incomplete tool stream")
+    if blocks:
+        tool.check(stop == "tool_use", "incomplete tool call")
+        content = []
+        for _, (item, chunks) in sorted(blocks.items()):
+            if chunks:
+                item["input"] = json.loads("".join(chunks))
+            content.append(item)
+        return dict(model=model, stop_reason=stop, content=content)
+    tool.check(stop == "tool_calls", "incomplete tool call")
+    tools = []
+    for _, call in sorted(calls.items()):
+        arguments = scrub_secrets(json.loads("".join(call["arguments"])))
+        tools.append(dict(id=call["id"], type="function",
+                          function=dict(name=call["name"], arguments=json.dumps(arguments))))
+    return dict(model=model, choices=[dict(finish_reason=stop, message=dict(role="assistant", tool_calls=tools))])
 
 
 def start_shadow_proxy(dest_dir, upstream, *, port=8787, owner="local-operator", retain_days=30, allow_embed=False):
@@ -525,35 +588,53 @@ def start_shadow_proxy(dest_dir, upstream, *, port=8787, owner="local-operator",
             }
             fwd_headers["Accept-Encoding"] = "identity"
             req = Request(base_url + self.path, data=raw_body, headers=fwd_headers, method="POST")
+            streaming = False
             try:
-                with upstream_client.open(req, timeout=120) as resp:
+                try:
+                    response = upstream_client.open(req, timeout=120)
+                except HTTPError as err:
+                    response = err
+                with response as resp:
                     status = resp.status
-                    resp_body = resp.read()
                     content_type = resp.headers.get("Content-Type", "application/json")
                     encoding = resp.headers.get("Content-Encoding")
-            except HTTPError as err:
-                with err:
-                    status = err.code
-                    resp_body = err.read()
-                    content_type = err.headers.get("Content-Type", "application/json")
-                    encoding = err.headers.get("Content-Encoding")
-            except URLError as exc:
-                self.send_response(502)
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": str(exc)}).encode("utf-8"))
+                    streaming = content_type.partition(";")[0].strip().lower() == "text/event-stream"
+                    if streaming:
+                        self.send_response(status)
+                        self.send_header("Content-Type", content_type)
+                        self.send_header("X-Carryform-Capture", "pending")
+                        self.send_header("Connection", "close")
+                        if encoding:
+                            self.send_header("Content-Encoding", encoding)
+                        self.end_headers()
+                        self.close_connection = True
+                        resp_body = bytearray()
+                        while chunk := resp.read1(65536):
+                            if len(resp_body) + len(chunk) > MAX_RESPONSE:
+                                return  # Terminate incomplete stream without logging partial evidence.
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                            resp_body.extend(chunk)
+                    else:
+                        resp_body = resp.read(MAX_RESPONSE + 1)
+                        if len(resp_body) > MAX_RESPONSE:
+                            return self.send_error(502, "Response exceeds local limit. Check upstream before retry.")
+            except (OSError, URLError):
+                if not streaming:
+                    self.send_error(502, "Upstream request failed. Check upstream before retry.")
                 return
 
             try:
                 req_json = scrub_secrets(json.loads(raw_body.decode("utf-8")))
-                resp_json = scrub_secrets(json.loads(resp_body.decode("utf-8")))
+                resp_json = scrub_secrets(assembled_events(resp_body) if streaming else json.loads(resp_body.decode("utf-8")))
                 entry = {
                     "id": f"cap-{uuid4().hex}",
-                    "path": self.path.partition("?")[0],
+                    "path": scrub_secrets(self.path.partition("?")[0]),
                     "status": status,
                     "request": req_json,
                     "response": resp_json,
                 }
-            except (UnicodeError, ValueError, RecursionError):
+            except (UnicodeError, ValueError, RecursionError, TypeError, KeyError, AttributeError):
                 entry = None  # Forward non-JSON responses without storing their body.
             # Forward the actual result even if authority changed or logging failed.
             # An invented failure after a completed request can cause a duplicate retry.
@@ -572,6 +653,8 @@ def start_shadow_proxy(dest_dir, upstream, *, port=8787, owner="local-operator",
                         except (OSError, ValueError, RecursionError):
                             capture = "write-failed"
 
+            if streaming:
+                return
             # Preserve the original response status without passing a redirect
             # destination to clients that could automatically resend credentials.
             self.send_response(status)

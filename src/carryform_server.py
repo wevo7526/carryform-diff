@@ -320,7 +320,13 @@ class LlamaServerBackend(VolatileCache):
         return ids
 
     def prime_prefix(self, prefix_id, messages):
-        ids = self.tokenize(messages)
+        if self.template in ("gemma", "mistral") and messages[-1] == {"role":"user", "content":""}:
+            from carryform_cpu import _format_messages
+            instruction = messages[0]["content"] if messages[0]["role"] == "system" else ""
+            turns = [(m["role"],m["content"]) for m in messages if m["role"] != "system"]
+            ids = _format_messages(_Tokenizer(self), self.template, instruction, "", turns, prefix=True)
+        else:
+            ids = self.tokenize(messages)
         if len(ids) >= self.context:
             raise ValueError("system prompt exceeds the fitted context")
         # This build samples even when n_predict=0. Never issue a hidden completion.

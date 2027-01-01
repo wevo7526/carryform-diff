@@ -1,0 +1,47 @@
+{
+  "format": "carryform.recipe-pack/1",
+  "version": "1.0.0",
+  "pack_id": "finance.variance",
+  "domain": "finance",
+  "title": "Budget vs. actual",
+  "inputs": [
+    {
+      "id": "source",
+      "kind": "text",
+      "required": true,
+      "max_bytes": 256000,
+      "hint": "Budget and Actual with optional Line and Note"
+    }
+  ],
+  "playbook_slot": {
+    "default_filename": "accounting-policy.md",
+    "required": true
+  },
+  "steps": [
+    {
+      "id": "extract",
+      "inputs": [
+        0
+      ],
+      "extractor": "variance_table"
+    },
+    {
+      "id": "focus",
+      "inputs": [
+        1
+      ],
+      "agent": "reviewer",
+      "schema_ref": "evidence-choice/1"
+    },
+    {
+      "id": "render",
+      "inputs": [
+        1,
+        2
+      ],
+      "renderer": "finance.variance",
+      "verifier": "grounded-output/1",
+      "output": "variance-memo.md"
+    }
+  ]
+}

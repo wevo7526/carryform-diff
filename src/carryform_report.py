@@ -394,6 +394,11 @@ def render_replay_html(result, *, details=None, cost_params=None):
 """
 
 
+def _limits(result):
+    from carryform_trials import bounds_text
+    return [f"Trial {row['trial']} · " + bounds_text(result, row) for row in result["trials"]]
+
+
 def render_optimize_markdown(result):
     best = result["preferred_trial"]
     headline = f"Development choice: trial {best}. Verify on a fresh sample." if best else "HOLD - no feasible trial"
@@ -402,6 +407,7 @@ def render_optimize_markdown(result):
         "",
         f"**Gate verdict:** {headline}",
         "",
+        *_limits(result), "",
         "| Trial | Target | Accepted | Failure risk | Regression risk | Max ms | Peak MiB | Unit cost (cents) | Status |",
         "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
@@ -458,6 +464,7 @@ def render_optimize_html(result):
   </div>
   <section>
     <h2>Matched Trial Comparison</h2>
+    {"".join("<p>" + escape(line) + "</p>" for line in _limits(result))}
     <div class="scroll"><table class="wide"><thead><tr>
       <th>Trial</th><th>Target</th><th>Accepted</th><th>Failure risk</th><th>Regression risk</th>
       <th>Max latency</th><th>Peak RAM</th><th>Cents / accepted</th><th>Status</th>
