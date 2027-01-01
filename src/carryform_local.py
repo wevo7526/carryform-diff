@@ -8,6 +8,7 @@ import secrets
 import sys
 from time import perf_counter
 
+import carryform_accelerated as accelerated
 import carryform_cpu as cpu
 from carryform_diff import VERSION, compare
 import carryform_ingest as ingest
@@ -22,6 +23,9 @@ def arguments(argv):
     parser = argparse.ArgumentParser(prog="carryform-diff", description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
 
+    purge = commands.add_parser("purge-kv", help="remove retained KV from a stopped installation")
+    purge.add_argument("root",type=Path)
+    purge.add_argument("--json",action="store_true")
     init = commands.add_parser("init", help="create an isolated fictional workflow")
     init.add_argument("root", type=Path)
     sample = init.add_mutually_exclusive_group()
@@ -58,6 +62,7 @@ def arguments(argv):
     fit = commands.add_parser("fit", help="pin a local profile, tool and optional examples")
 
     replay = commands.add_parser("replay", help="compare saved hosted responses with local calls")
+    replay.add_argument("--audit", action="store_true", help="disable prompt reuse and speculative decoding")
     replay.add_argument("--save", action="store_true", help="save a private replay.json for comparison")
     replay.add_argument("--html", type=Path, help="write a standalone offline HTML readiness report")
     replay.add_argument("--md", type=Path, help="write a Markdown readiness report")
@@ -95,14 +100,14 @@ def arguments(argv):
                       help="omit to check every catalog model against the same RAM snapshot")
     fetch.add_argument("target", choices=cpu.TARGETS)
     fetch.add_argument("model", type=Path, help="local GGUF path")
-    fit.add_argument("target", choices=cpu.TARGETS)
-    fit.add_argument("model", type=Path, nargs="?", help="local GGUF path (required for llama-cpp backend)")
+    fit.add_argument("target", choices=[*cpu.TARGETS,*accelerated.BACKENDS])
+    fit.add_argument("model", type=Path, nargs="?", help="local GGUF file or the selected accelerator manifest")
 
     for cmd in (plan, fit):
         cmd.add_argument("--budget-mib", type=int, help="cap the estimated process memory")
-        cmd.add_argument("--context", type=int, choices=(512, 1024, 2048, 4096))
+        cmd.add_argument("--context", type=int)
         cmd.add_argument("--threads", type=int)
-        cmd.add_argument("--kv-type", choices=cpu.KV_TYPES, default="q8",
+        cmd.add_argument("--kv-type", choices=cpu.KV_TYPES, default=None if cmd is fit else "q8",
                          help="KV cache precision: q8 (50%% less KV RAM, default), q4, or f16")
         cmd.add_argument("--max-output-tokens", type=int, default=cpu.OUTPUT_TOKENS,
                          help=f"reserved output tokens per call (default {cpu.OUTPUT_TOKENS})")
@@ -112,7 +117,9 @@ def arguments(argv):
         cmd.add_argument("--gpu-layers", type=int, help="GPU layers to offload (-1 for all, 0 for CPU)")
 
     fit.add_argument("--backend", choices=cpu.BACKENDS, default="llama-cpp",
-                     help="runtime backend: llama-cpp (SHA-256 pinned GGUF) or openai-compat (loopback server)")
+                     help="select a pinned llama-cpp, mlx or vllm release, or an unpinned loopback endpoint")
+    fit.add_argument("--kv-cache-mib",type=int,default=0,
+                     help="explicitly retain local KV data under this workflow until its retention date")
     fit.add_argument("--endpoint", help="loopback URL for --backend openai-compat (e.g. http://127.0.0.1:11434)")
     fit.add_argument("--model-name", help="model identifier on the loopback openai-compat server")
     fit.add_argument("--examples", action="store_true", help="embed approved examples.jsonl in local.json")
@@ -153,9 +160,15 @@ def settings(args):
 
 
 def open_engine(path, profile, *, backend="llama-cpp", endpoint=None, model_name=None, device_requested="auto"):
+    if backend not in cpu.BACKENDS:
+        raise ValueError("unknown runtime backend")
+    if backend in accelerated.BACKENDS:
+        return accelerated.engine(path, profile)
     if backend == "openai-compat":
         return cpu.OpenAICompatEngine(endpoint, model_name, profile)
     if not profile["fits"]:
+        if profile.get("status") == "insufficient_vram":
+            raise ValueError("insufficient free video memory for the selected layers and cache")
         if not profile.get("verified_hash", True):
             raise ValueError(f"{profile['target']} has no verified SHA-256 hash; use a verified target or --backend openai-compat")
         raise ValueError(f"need an estimated {profile['estimated_mib']} MiB, "
@@ -192,6 +205,8 @@ def mapping(args):
 def _resolve_example_format(requested, target_key):
     if requested != "auto":
         return requested
+    if target_key in accelerated.BACKENDS:
+        return "chat"
     template = cpu.TARGETS[target_key].template
     return "chat" if template in ("granite", "chatml", "llama3", "gemma", "mistral") else "system"
 
@@ -228,6 +243,16 @@ def fit(args, authority):
     example_format = _resolve_example_format(args.example_format, args.target)
     instruction, chat_examples = _prompt_and_examples(task, examples, example_format)
     backend = args.backend
+    if backend in accelerated.BACKENDS:
+        tool.check(args.kv_type is None, "select the KV format in the accelerator manifest")
+    elif args.kv_type is None:
+        args.kv_type = "q8"
+    quota = getattr(args, "kv_cache_mib", 0)
+    if quota:
+        tool.check(1 <= quota <= 16384 and backend in ("llama-cpp","mlx"),
+                   "disk KV requires a managed cache backend and a 1–16384 MiB quota")
+    tool.check((backend in accelerated.BACKENDS and args.target == backend) or
+               (backend not in accelerated.BACKENDS and args.target in cpu.TARGETS), "target and backend disagree")
     if backend == "openai-compat":
         tool.check(bool(args.endpoint) and bool(args.model_name),
                    "openai-compat backend requires --endpoint and --model-name")
@@ -249,6 +274,7 @@ def fit(args, authority):
         engine = open_engine(None, profile, backend=backend, endpoint=args.endpoint, model_name=args.model_name)
         messages = engine.tokens(instruction, text, history=turns if len(turns) > 1 else None, examples=chat_examples)
         count = engine.prompt_budget(messages)
+        peak = cpu.peak_mib(engine)
         profile["request_tokens_estimated"] = True
         recipe = {
             "version": VERSION, "runtime": engine.runtime_version, "backend": backend,
@@ -261,15 +287,26 @@ def fit(args, authority):
             "temperature": args.temperature, "authority_sha256": fingerprint(authority),
         }
     else:
-        tool.check(args.model is not None, "provide a local GGUF path for the llama-cpp backend")
-        profile = settings(args)
-        engine = open_engine(args.model, profile, device_requested=args.device)
-        count = len(engine.tokens(
-            instruction, text,
-            reserve=args.max_output_tokens,
-            history=turns if len(turns) > 1 else None,
-            examples=chat_examples,
-        ))
+        tool.check(args.model is not None, "provide a local GGUF or native engine manifest")
+        if backend in accelerated.BACKENDS:
+            profile = accelerated.profile(args.model,backend)
+            tool.check(args.device in ("auto",profile["device"]) and args.context in (None,profile["context"])
+                       and args.threads in (None,1) and args.gpu_layers in (None,-1) and not args.budget_mib,
+                       "hardware settings must match the accelerator manifest")
+            profile["max_output_tokens"] = args.max_output_tokens
+        else:
+            profile = settings(args)
+        engine = open_engine(args.model, profile, backend=backend, device_requested=args.device)
+        try:
+            count = len(engine.tokens(
+                instruction, text,
+                reserve=args.max_output_tokens,
+                history=turns if len(turns) > 1 else None,
+                examples=chat_examples,
+            ))
+            peak = cpu.peak_mib(engine)
+        finally:
+            engine.close()
         runtime_ver = getattr(engine, "runtime_version", cpu.RUNTIME)
         if not isinstance(runtime_ver, str):
             runtime_ver = cpu.RUNTIME
@@ -280,9 +317,9 @@ def fit(args, authority):
         if type(gpu_layers_val) is not int:
             gpu_layers_val = profile["gpu_layers"]
         recipe = {
-            "version": VERSION, "runtime": runtime_ver, "backend": "llama-cpp",
+            "version": VERSION, "runtime": runtime_ver, "backend": backend,
             "target": args.target, "provider": args.provider,
-            "sha256": cpu.TARGETS[args.target].sha256,
+            "sha256": profile["sha256"] if backend in accelerated.BACKENDS else cpu.TARGETS[args.target].sha256,
             "model": Path(os.path.relpath(args.model, root)).as_posix(),
             "context": profile["context"], "threads": profile["threads"],
             "device": device_val, "gpu_layers": gpu_layers_val,
@@ -291,6 +328,8 @@ def fit(args, authority):
             "budget_mib": args.budget_mib, "contract": task, "examples": examples,
             "temperature": args.temperature, "authority_sha256": fingerprint(authority),
         }
+    if quota:
+        recipe["kv_cache_mib"] = quota
     identity = fingerprint(recipe)
     with output.open("x", encoding="utf-8") as stream:
         json.dump({"recipe": recipe, "id": identity}, stream, indent=2)
@@ -301,18 +340,20 @@ def fit(args, authority):
         "example_format": example_format, "backend": backend,
         "unpinned_weights": backend == "openai-compat",
         "request_tokens": count, "reserved_output_tokens": args.max_output_tokens,
-        "load_ms": engine.load_ms, "peak_mib": cpu.peak_mib(),
+        "load_ms": engine.load_ms, "peak_mib": peak,
     }
 
 
-def reopen(root, authority, load=True, *, device_override=None, gpu_layers_override=None):
+def reopen(root, authority, load=True, *, device_override=None, gpu_layers_override=None, audit=False):
     doc = tool.parse((root / "local.json").read_text(encoding="utf-8-sig"))
     try:
         recipe = doc["recipe"]
         key = recipe["target"]
         backend = recipe.get("backend", "llama-cpp")
-        runtime_ok = (backend == "openai-compat" and recipe["runtime"] == "openai-compat") or cpu.runtime_compatible(recipe["runtime"])
-        sha_ok = backend == "openai-compat" or recipe["sha256"] == cpu.TARGETS[key].sha256
+        native = backend in accelerated.BACKENDS
+        runtime_ok = (native or (backend == "openai-compat" and recipe["runtime"] == "openai-compat" and recipe.get("unpinned_weights") is True)
+                      or (backend == "llama-cpp" and cpu.runtime_compatible(recipe["runtime"])))
+        sha_ok = native or backend == "openai-compat" or recipe["sha256"] == cpu.TARGETS[key].sha256
         if (doc["id"] != fingerprint(recipe) or recipe["version"] != VERSION
                 or not runtime_ok or not sha_ok
                 or recipe["authority_sha256"] != fingerprint(authority)):
@@ -321,6 +362,18 @@ def reopen(root, authority, load=True, *, device_override=None, gpu_layers_overr
         excluded = tool.validate_examples(recipe["examples"], recipe["contract"])
         if excluded:
             tool.authorize(root, "embed")
+        if native:
+            model = local_path(Path(recipe["model"]))
+            tool.check(not model.is_absolute() and not model.drive and gpu_layers_override is None
+                       and device_override in (None,recipe["device"]), "cannot override a native release")
+            spec = accelerated.profile(root/model,backend,verify=False)
+            tool.check(all(recipe[k]==spec[k] for k in ("target","runtime","sha256","device","context","kv_type")),
+                       "native release changed")
+            if load:
+                spec.update(deterministic_audit=audit,max_output_tokens=recipe["max_output_tokens"])
+                if not audit and recipe.get("kv_cache_mib"):
+                    spec["slot_store"] = dict(root=root,until=authority["retain_until"],mib=recipe["kv_cache_mib"])
+                return doc["id"],recipe,excluded,accelerated.engine(root/model,spec)
         if not load:
             return doc["id"], recipe, excluded, None
         if backend == "openai-compat":
@@ -339,6 +392,8 @@ def reopen(root, authority, load=True, *, device_override=None, gpu_layers_overr
             kv_type=recipe.get("kv_type", "f16"),
             max_output_tokens=recipe.get("max_output_tokens", cpu.OUTPUT_TOKENS),
         )
+        if not audit and recipe.get("kv_cache_mib"):
+            profile["slot_store"] = dict(root=root, until=authority["retain_until"], mib=recipe["kv_cache_mib"])
         model = local_path(Path(recipe["model"]))
         if model.is_absolute() or model.drive:
             raise ValueError("expected relative GGUF path")
@@ -350,7 +405,7 @@ def reopen(root, authority, load=True, *, device_override=None, gpu_layers_overr
 
 
 def infer(engine, task, instruction, text, temperature, seed, *, history=None, examples=None, max_tokens=None,
-          on_token=None, cancelled=None):
+          on_token=None, cancelled=None, deterministic_audit=False):
     tool.check(tool.is_text(text), "expected nonempty plain input")
     tok_kwargs = {}
     if history is not None:
@@ -359,6 +414,10 @@ def infer(engine, task, instruction, text, temperature, seed, *, history=None, e
         tok_kwargs["examples"] = examples
     tokens = engine.tokens(instruction, text, **tok_kwargs)
     gen_kwargs = {"temperature": temperature, "seed": seed}
+    if isinstance(engine, accelerated.LocalAccelerator):
+        gen_kwargs["speculative_mode"] = engine.speculative_mode
+    if deterministic_audit:
+        gen_kwargs["deterministic_audit"] = True
     if on_token is not None or cancelled is not None:
         gen_kwargs.update(on_token=on_token, cancelled=cancelled)
     if max_tokens is not None and max_tokens != cpu.OUTPUT_TOKENS:
@@ -412,6 +471,8 @@ def manifest(root, verify=True):
     """A reference to the fitted recipe. No material or access grant is exported."""
     authority = tool.authorize(root, "run")
     identity, recipe, _, _ = reopen(root, authority, load=False)
+    if verify and recipe.get("backend") in accelerated.BACKENDS:
+        accelerated.profile(root / recipe["model"],recipe["backend"])
     if recipe.get("backend", "llama-cpp") == "llama-cpp":
         path = local_path(Path(recipe["model"]))
         tool.check(not path.drive and not path.is_absolute(), "expected a relative GGUF path")
@@ -456,6 +517,9 @@ def execute(args):
     for value in vars(args).values():
         if isinstance(value, Path):
             local_path(value)
+    if args.action == "purge-kv":
+        from carryform_slots import purge
+        return {"removed": purge(local_path(args.root))}, 0
     if args.action == "init":
         return tool.initialize(args.root, args.blank, args.workflow), 0
     if args.action == "bench":
@@ -536,8 +600,18 @@ def execute(args):
     device_override = args.device if getattr(args, "device", "auto") != "auto" else None
     gpu_override = getattr(args, "gpu_layers", None)
     identity, recipe, excluded, engine = reopen(
-        root, authority, device_override=device_override, gpu_layers_override=gpu_override
+        root, authority, device_override=device_override, gpu_layers_override=gpu_override, audit=getattr(args,"audit",False)
     )
+    try:
+        audit = getattr(args, "audit", False)
+        if audit and recipe.get("unpinned_weights"):
+            raise ValueError("audit requires a pinned backend")
+        return _evaluate(args, root, authority, identity, recipe, excluded, engine, audit)
+    finally:
+        engine.close()
+
+
+def _evaluate(args, root, authority, identity, recipe, excluded, engine, audit):
     task = recipe["contract"]
     ex_format = recipe.get("example_format", "system")
     instruction, chat_examples = _prompt_and_examples(task, recipe["examples"], ex_format)
@@ -545,6 +619,7 @@ def execute(args):
     max_output = recipe.get("max_output_tokens", cpu.OUTPUT_TOKENS)
     meta = {
         "recipe_id": identity, "target": recipe["target"], "load_ms": engine.load_ms,
+        "deterministic_audit": audit, "runtime": recipe["runtime"],
         "weight_sha256": recipe.get("sha256") or None,
         "provider": recipe.get("provider", "anthropic"), "temperature": temperature,
         "context": recipe["context"], "threads": recipe["threads"], "examples": len(recipe["examples"]),
@@ -560,7 +635,7 @@ def execute(args):
             examples=chat_examples, max_tokens=max_output,
         )
         proposal = fields if tool.is_multi_tool(task) else {"name": task["tool"]["name"], "input": fields}
-        return {**meta, "seed": seed, "generation_ms": elapsed, "peak_mib": cpu.peak_mib(),
+        return {**meta, "seed": seed, "generation_ms": elapsed, "peak_mib": cpu.peak_mib(engine),
                 "proposal": proposal}, 0
 
     source, cases, workload_id = workload(root, recipe, excluded)
@@ -575,8 +650,10 @@ def execute(args):
             seed = int(fingerprint(uid)[:7], 16) if temperature else 42
             after[uid], timings[uid] = infer(
                 engine, task, instruction, text, temperature, seed,
-                history=turns, examples=chat_examples, max_tokens=max_output,
+                history=turns, examples=chat_examples, max_tokens=max_output, deterministic_audit=audit,
             )
+            if audit and isinstance(engine,accelerated.VllmBackend) and temperature==0:
+                meta.setdefault("recompute_canaries",{}).update(engine.receipt)
             tokens = getattr(engine, "completion_tokens", None)
             observations.append({"id": uid, "group": _group, "status": "valid", "seed": seed,
                                  "tokens": tokens if type(tokens) is int and tokens >= 0 else None,
@@ -592,7 +669,7 @@ def execute(args):
     for obs in observations:
         obs.update(failure=obs["id"] in failed, regression=obs["id"] in lost)
     result = {**meta, "format": "carryform.diff-trial/1", "source": source,
-              "generation_ms": timings, "peak_mib": cpu.peak_mib(),
+              "generation_ms": timings, "peak_mib": cpu.peak_mib(engine),
               "exact_cases": len(cases) - len(failed), **report, "workload_id": workload_id,
               "observations": observations, "empirical": trials.summarize(observations)}
     if args.save:
@@ -617,7 +694,18 @@ def execute(args):
     return result, int(bool(failed))
 
 
+def plan_verdict(plan, success):
+    if plan.get("status") == "unverified_hash" or not plan.get("verified_hash", True):
+        return "unverified hash (use openai-compat or pin SHA-256)"
+    if plan.get("status") == "insufficient_vram":
+        return "insufficient VRAM"
+    return success if plan["fits"] else "insufficient RAM"
+
+
 def display(action, result, root=None):
+    if action == "purge-kv":
+        print(f"Removed {result['removed']} KV files.")
+        return
     if action == "handoff":
         print(f"Verified {result['target']} and recipe {result['recipe_id'][:12]}.")
         print("Saved handoff.json. Open this directory in Carryform Work for local execution.")
@@ -653,19 +741,20 @@ def display(action, result, root=None):
     elif action == "plan" and "candidates" in result:
         print("Local fit estimates only. Select one verified target explicitly before fetching or fitting.")
         for candidate in result["candidates"]:
-            if not candidate.get("verified_hash", True):
-                verdict = "unverified hash (use openai-compat or pin SHA-256)"
-            else:
-                verdict = "fits" if candidate["fits"] else "insufficient RAM"
+            verdict = plan_verdict(candidate, "fits")
             print(f"{candidate['target']:16} {candidate['origin']:2} {candidate['device']:5} "
                   f"{candidate['context']:4} tok ({candidate['kv_type']:3})  "
                   f"{candidate['estimated_mib']:5} / {candidate['usable_mib']} MiB  {verdict}")
     elif action in ("plan", "fit"):
         print(f"{result['target']}  {result['device'].upper()}  {result['threads']} threads  "
               f"{result['context']} tokens  kv={result.get('kv_type', 'f16')}")
+        if result.get("backend") in accelerated.BACKENDS:
+            print(f"{result['weights_mib']} MiB snapshot. Verified {result['runtime']}.")
+            print(f"Saved local.json with {result['examples']} examples.")
+            return
         print(f"{result['weights_mib']} MiB weights + {result['kv_mib']} MiB cache + "
               f"{result['runtime_allowance_mib']} MiB allowance = {result['estimated_mib']} MiB estimated")
-        verdict = "within budget" if result["fits"] else "insufficient RAM"
+        verdict = plan_verdict(result, "within budget")
         print(f"{result['usable_mib']} MiB usable after reserve and cap, {verdict}")
         if action == "fit":
             if result.get("unpinned_weights"):

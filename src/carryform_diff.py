@@ -14,7 +14,7 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
 MISSING = object()
 _LOCAL_COMMANDS = frozenset((
     "init", "map", "plan", "fetch", "fit", "replay", "run",
-    "optimize", "handoff", "import", "review", "proxy", "export-bundle", "bench",
+    "optimize", "handoff", "import", "review", "proxy", "export-bundle", "bench", "purge-kv",
 ))
 
 
@@ -215,7 +215,7 @@ def main(argv=None):
         description="Migrate hosted tool calls to local hardware and measure which decisions change.",
         epilog=(
             "Local migration commands: tui, init, import, review, map, plan, fetch, fit, replay, "
-            "optimize, run, handoff, export-bundle, proxy, bench. Try 'init --help'."
+            "optimize, run, handoff, export-bundle, proxy, bench, purge-kv. Try 'init --help'."
         ),
     )
     parser.add_argument("files", nargs="*", type=Path, metavar="FILE", help="approved, before, after (JSONL)")

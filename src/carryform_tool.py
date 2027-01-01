@@ -9,7 +9,7 @@ from carryform_diff import NAME, encode, reject, unique
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$")
 _SUPPORTED_FORMATS = frozenset(("date", "date-time"))
-_SCALAR_KINDS = frozenset(("string", "boolean", "integer", "number", "array"))
+_SCALAR_KINDS = frozenset(("string", "boolean", "integer", "number", "array", "object"))
 
 
 def parse(text):
@@ -65,11 +65,49 @@ def _is_finite_num(value):
     return isinstance(value, (int, float)) and type(value) is not bool and math.isfinite(value)
 
 
+def expanded(schema):
+    """Resolve only local, nonrecursive definitions. Bound the expanded tree, not just source bytes."""
+    check(isinstance(schema, dict), "expected object schema")
+    definitions = schema.get("$defs", {})
+    check(isinstance(definitions, dict) and len(definitions) <= 32
+          and all(isinstance(k, str) and NAME.fullmatch(k) for k in definitions), "invalid definitions")
+    remaining = 128
+
+    def resolve(node, depth):
+        nonlocal remaining
+        remaining -= 1
+        check(isinstance(node, dict) and depth <= 6 and remaining >= 0, "schema too deep or large")
+        if "$ref" in node:
+            ref = node["$ref"]
+            check(len(node) == 1 and isinstance(ref, str) and ref.startswith("#/$defs/")
+                  and ref[8:] in definitions, "unsupported schema reference")
+            return resolve(definitions[ref[8:]], depth + 1)
+        result = dict(node)
+        if depth == 0:
+            result.pop("$defs", None)
+        if "properties" in node:
+            props = node["properties"]
+            check(isinstance(props, dict) and len(props) <= 16, "invalid properties")
+            result["properties"] = {k:resolve(v, depth + 1) for k, v in props.items()}
+            result.setdefault("additionalProperties", False)
+        if "items" in node:
+            result["items"] = resolve(node["items"], depth + 1)
+        return result
+
+    result = resolve(schema, 0)
+    check(len(json.dumps(result)) <= 65536, "schema too large")
+    return result
+
+
 def validate_tool(tool):
     check(isinstance(tool, dict) and tool.keys() <= {"name", "description", "input_schema"}
           and isinstance(tool.get("name"), str) and NAME.fullmatch(tool["name"])
           and is_text(tool.get("description", "tool")), "invalid tool definition")
-    schema = tool.get("input_schema")
+    schema = expanded(tool.get("input_schema"))
+    _validate_object(schema)
+
+
+def _validate_object(schema):
     check(isinstance(schema, dict) and schema.get("type") == "object"
           and schema.keys() <= {"type", "properties", "required", "additionalProperties"}
           and schema.get("additionalProperties", False) is False, "expected a closed object schema")
@@ -84,7 +122,9 @@ def validate_tool(tool):
               and is_text(spec.get("description", "field")), "invalid field or description")
         kind, _nullable = _field_type(spec)
         keys = spec.keys() - {"type", "description", "nullable"}
-        if kind == "string":
+        if kind == "object":
+            _validate_object({k:v for k,v in spec.items() if k != "description"})
+        elif kind == "string":
             if "enum" in keys:
                 check(keys == {"enum"}, "string enum cannot combine with other constraints")
                 choices = spec["enum"]
@@ -132,8 +172,11 @@ def validate_tool(tool):
                 pass
             else:
                 item_keys = items.keys() - {"type", "description"}
-                check(items.get("type") == "string", "bounded arrays must hold strings, enums, or evidence line integers")
-                if "enum" in item_keys:
+                check(items.get("type") in ("string", "object"), "unsupported array items")
+                if items["type"] == "object":
+                    check("maxItems" in spec, "object arrays need maxItems")
+                    _validate_object({k:v for k,v in items.items() if k != "description"})
+                elif "enum" in item_keys:
                     check(item_keys == {"enum"}, "array enum items cannot combine with other constraints")
                     choices = items["enum"]
                     check(isinstance(choices, list) and 1 <= len(choices) <= 64
@@ -254,7 +297,9 @@ def _validate_scalar(key, value, spec, text):
     if value is None:
         check(nullable, f"{key} cannot be null")
         return
-    if kind == "boolean":
+    if kind == "object":
+        validate_fields(value, {"input_schema":spec}, text)
+    elif kind == "boolean":
         check(type(value) is bool, f"expected boolean for {key}")
     elif kind == "string":
         check(isinstance(value, str), f"expected string for {key}")
@@ -308,7 +353,7 @@ def _validate_scalar(key, value, spec, text):
             for item in value:
                 _validate_scalar(f"{key}[]", item, items, text)
             if spec.get("uniqueItems"):
-                check(len(set(value)) == len(value), f"duplicate items in {key}")
+                check(len({json.dumps(v,sort_keys=True) for v in value}) == len(value), f"duplicate items in {key}")
 
 
 def validate_fields(fields, tool_or_contract, text, cite=None):
@@ -321,7 +366,7 @@ def validate_fields(fields, tool_or_contract, text, cite=None):
         validate_fields(fields["arguments"], by_name[name], text, cite)
         return
     tool = tool_or_contract["tool"] if "tool" in tool_or_contract and "input_schema" not in tool_or_contract else tool_or_contract
-    schema = tool["input_schema"]
+    schema = expanded(tool["input_schema"])
     props = schema["properties"]
     required = set(schema.get("required", list(props)))
     check(isinstance(fields, dict) and required <= fields.keys() <= props.keys(),
@@ -335,7 +380,7 @@ def validate_fields(fields, tool_or_contract, text, cite=None):
 
 
 def _normalize_schema_for_grammar(schema):
-    """Translate nullable: true into standard JSON Schema union type for LlamaGrammar."""
+    """Translate nullable: true into standard JSON Schema union type for the local decoder."""
     if not isinstance(schema, dict):
         return schema
     out = {}
@@ -368,13 +413,13 @@ def output_schema(task, text):
                 "type": "object",
                 "properties": {
                     "tool": {"const": t["name"]},
-                    "arguments": _normalize_schema_for_grammar(t["input_schema"]),
+                    "arguments": _normalize_schema_for_grammar(expanded(t["input_schema"])),
                 },
                 "required": ["tool", "arguments"],
                 "additionalProperties": False,
             })
         return {"oneOf": branches}
-    schema = _normalize_schema_for_grammar(task["tool"]["input_schema"])
+    schema = _normalize_schema_for_grammar(expanded(task["tool"]["input_schema"]))
     cite = task.get("cite")
     if not cite:
         return schema
@@ -385,6 +430,16 @@ def output_schema(task, text):
     check("unknown" in choices and len(choices) > 1, "cited enum must include unknown and a known value")
     numbers = [i for i, line in enumerate(text.splitlines(), 1) if line.strip()]
     check(1 <= len(numbers) <= 256, "cite requires 1 to 256 nonblank lines")
+    if cite == "recovery" and task["tool"].get("name") == "record_incident":
+        system, definition, *_ = incident()
+        if task.get("system") == system and task["tool"] == definition:
+            from carryform_incident import recovery
+            status = recovery(text.splitlines())
+            if status:
+                value, line = status
+                fields = dict(schema["properties"], recovery={"const": value},
+                              evidence={"const": [line] if line else []})
+                return dict(schema, properties=fields)
     branches = []
     for unknown in (True, False):
         fields = dict(schema["properties"])
@@ -397,7 +452,9 @@ def output_schema(task, text):
 
 def _describe_field(key, spec, required_set):
     kind, nullable = _field_type(spec)
-    if kind == "boolean":
+    if kind == "object" or kind == "array" and spec["items"].get("type") == "object":
+        desc = json.dumps(spec, separators=(",", ":"))
+    elif kind == "boolean":
         desc = "true or false"
     elif kind == "string":
         if "enum" in spec:
@@ -443,7 +500,7 @@ def prompt(contract, examples):
         for t in contract["tools"]:
             lines.append(f"Tool {t['name']}: {t.get('description', '')}")
             req = set(t["input_schema"].get("required", []))
-            for key, spec in t["input_schema"]["properties"].items():
+            for key, spec in expanded(t["input_schema"])["properties"].items():
                 lines.append(f"  - {key} ({_describe_field(key, spec, req)}) {spec.get('description', '')}")
         for example in examples:
             lines.append("Input: " + example["text"])
@@ -453,7 +510,7 @@ def prompt(contract, examples):
     req = set(tool["input_schema"].get("required", list(tool["input_schema"]["properties"])))
     lines = [contract["system"], tool.get("description", ""),
              f"Return only the JSON arguments for {tool['name']}. Required fields:"]
-    for key, spec in tool["input_schema"]["properties"].items():
+    for key, spec in expanded(tool["input_schema"])["properties"].items():
         lines.append(f"- {key} ({_describe_field(key, spec, req)}) {spec.get('description', '')}")
     for example in examples:
         lines.append("Input: " + example["text"])
