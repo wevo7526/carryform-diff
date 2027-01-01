@@ -43,6 +43,8 @@ python -m pip install .
 carryform-diff tui --repo .
 ```
 
+Run `carryform-diff tui` without a checkout to start in Local. Type `/` to browse commands and `@filename` in a repository to select tracked text. Tab completes a suggestion. Alt+Enter adds a line. Prompt history stays in this process. Use `--plain` for basic input.
+
 Start with `/tree`, `/map` and `/find`. Select files with `/add` and check exactly what you selected with `/context`. Review changes with `/diff` and `/check` before `/apply`. Run project tests separately.
 
 ### Work with a repository

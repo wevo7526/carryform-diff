@@ -1,0 +1,47 @@
+{
+  "format": "carryform.recipe-pack/1",
+  "version": "1.0.0",
+  "pack_id": "product.feedback",
+  "domain": "product",
+  "title": "Feedback and PRD",
+  "inputs": [
+    {
+      "id": "source",
+      "kind": "text",
+      "required": true,
+      "max_bytes": 256000,
+      "hint": "ID, Segment, Comment and optional ARR, or JSONL feedback"
+    }
+  ],
+  "playbook_slot": {
+    "default_filename": "product-taxonomy.md",
+    "required": true
+  },
+  "steps": [
+    {
+      "id": "extract",
+      "inputs": [
+        0
+      ],
+      "extractor": "feedback_rollup"
+    },
+    {
+      "id": "focus",
+      "inputs": [
+        1
+      ],
+      "agent": "reviewer",
+      "schema_ref": "evidence-choice/1"
+    },
+    {
+      "id": "render",
+      "inputs": [
+        1,
+        2
+      ],
+      "renderer": "product.feedback",
+      "verifier": "grounded-output/1",
+      "output": "prd-draft.md"
+    }
+  ]
+}

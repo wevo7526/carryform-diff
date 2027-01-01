@@ -391,7 +391,7 @@ def peak_mib(engine=None):
     return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / scale, 1)
 
 
-def _format_messages(model, template, instruction, text, history=None):
+def _format_messages(model, template, instruction, text, history=None, *, prefix=False):
     """Build chat-formatted token IDs for single-turn or multi-turn prompts."""
     turns = list(history) if history else [("user", text)]
     if template == "granite":
@@ -424,37 +424,42 @@ def _format_messages(model, template, instruction, text, history=None):
     if template == "gemma":
         tokens = [model.token_bos()]
         first = True
-        for role, content in turns:
+        for index, (role, content) in enumerate(turns):
             grole = "model" if role == "assistant" else "user"
             body = f"{instruction}\n\n{content}" if first and instruction and grole == "user" else content
             first = False
             tokens.extend(model.tokenize(f"<start_of_turn>{grole}\n".encode("utf-8"), add_bos=False, special=True))
             tokens.extend(model.tokenize(body.encode("utf-8"), add_bos=False, special=False))
+            if prefix and index == len(turns)-1 and role=="user" and not content:
+                return tokens
             tokens.extend(model.tokenize(b"<end_of_turn>\n", add_bos=False, special=True))
         tokens.extend(model.tokenize(b"<start_of_turn>model\n", add_bos=False, special=True))
         return tokens
     if template == "mistral":
         tokens = [model.token_bos()]
         first = True
-        for role, content in turns:
+        for index, (role, content) in enumerate(turns):
             if role == "user":
                 body = f"{instruction}\n\n{content}" if first and instruction else content
                 first = False
                 tokens.extend(model.tokenize(b"[INST] ", add_bos=False, special=True))
                 tokens.extend(model.tokenize(body.encode("utf-8"), add_bos=False, special=False))
+                if prefix and index == len(turns)-1 and not content:
+                    return tokens
                 tokens.extend(model.tokenize(b" [/INST]", add_bos=False, special=True))
             else:
                 tokens.extend(model.tokenize(content.encode("utf-8"), add_bos=False, special=False))
                 tokens.append(model.token_eos())
         return tokens
     # Default: olmo template
-    parts = [f"<|system|>\n{instruction}"]
-    for role, content in turns:
-        parts.append(f"<|{role}|>\n{content}")
-    parts.append("<|assistant|>\n")
-    prompt = "\n".join(parts)
     tokens = [model.token_eos()]
-    tokens.extend(model.tokenize(prompt.encode("utf-8"), add_bos=False, special=False))
+    for role, content in [("system",instruction), *turns]:
+        if role not in ("system","user","assistant"):
+            raise ValueError("unknown message role")
+        tokens.extend(model.tokenize(f"<|{role}|>\n".encode(), add_bos=False, special=True))
+        tokens.extend(model.tokenize(content.encode(), add_bos=False, special=False))
+        tokens.extend(model.tokenize(b"\n", add_bos=False, special=False))
+    tokens.extend(model.tokenize(b"<|assistant|>\n", add_bos=False, special=True))
     return tokens
 
 

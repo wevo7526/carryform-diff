@@ -12,6 +12,16 @@ From the checkout, run `python carryform_diff.py tui`. For the `carryform-diff` 
 /quit
 ```
 
+### Interactive editor
+
+A normal package install includes prompt-toolkit. Enter submits, Alt+Enter or Ctrl+J adds a line, and Tab completes an item. Use Ctrl+Space for choices, Escape to dismiss, Ctrl+R to search recent entries, and Ctrl+C to interrupt. F2 prepares `/status` and F3 prepares `/diff` at an empty prompt. Neither submits anything. Enter a pairing code only at the separate hidden prompt. Up to 60 short commands and prompts stay in memory during the session. The terminal itself may keep scrollback. Companion retains submitted jobs according to its local policy.
+
+`/models` lists installed targets and shows saved per-step choices. `/workflow` refreshes available names for completion. Selecting a name uses the recorded sequence. Neither the editor nor completion submits requests while typing. The status line reflects the last observed model or the repository pin. Use `/status` to refresh the worker state outside a repository. In a repository, `/status` describes the selection.
+
+Use `carryform-diff tui --plain` in a basic console. Redirected input, missing editor dependencies and dumb terminals use line input. In a trusted checkout, type `@` at the start of a line to search the eligible tracked paths. Submit one selection per line. `@src/app.py:5-12` means `/add src/app.py:5-12`. It does not run a model. Review the selection with `/context` before submitting a task.
+
+Use `/changes` to see totals and `/diff PATH` to review one file. `/discard PATH` drops only that pending edit and invalidates the prior review. Run the full `/diff` before applying the remaining batch. The tool never runs model-suggested commands.
+
 With a [fitted recipe](#local-models), start `carryform-diff tui private/coding`. Use `/load` to keep the model in memory, enter a task, inspect its proposal, then `/save proposal.json` or `/unload`. The terminal never executes a proposal. Use `/replay` to test the original recipe settings. Session overrides are excluded.
 
 ### Work with a repository

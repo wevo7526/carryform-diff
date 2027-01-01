@@ -23,7 +23,7 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Topic :: Software Development :: Testing",
 ]
-dependencies = []
+dependencies = ["prompt-toolkit>=3.0.51,<4"]
 
 [project.optional-dependencies]
 local = ["psutil>=7.2.2"]

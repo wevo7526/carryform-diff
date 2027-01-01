@@ -74,7 +74,9 @@ def arguments(argv):
     optimize = commands.add_parser("optimize", help="screen matched development trials against hard limits")
     optimize.add_argument("--trial", nargs=2, action="append", required=True, metavar=("ROOT", "COST_CENTS"))
     for option in ("max-failure", "max-regression", "max-ms", "max-peak-mib"):
-        optimize.add_argument("--" + option, type=float, required=True)
+        optimize.add_argument("--" + option, type=float, required=option in ("max-ms", "max-peak-mib"))
+    optimize.add_argument("--tier", choices=("custom", "screening", "certification"), default="custom")
+    optimize.add_argument("--confidence", type=float, help="simultaneous confidence for custom comparison")
     optimize.add_argument("--html", type=Path, help="write a standalone offline HTML trial report")
     optimize.add_argument("--md", type=Path, help="write a Markdown trial report")
 
@@ -562,7 +564,8 @@ def execute(args):
             tool.check(digest not in seen, "duplicate replay, compare different trials")
             seen.add(digest)
             inputs.append((trial, int(cents)))
-        result = trials.screen(inputs, args.max_failure, args.max_regression, args.max_ms, args.max_peak_mib)
+        result = trials.screen(inputs, args.max_failure, args.max_regression, args.max_ms, args.max_peak_mib,
+                               tier=args.tier, confidence=args.confidence)
         if args.html or args.md:
             reporter.write_reports("optimize", result, html_path=args.html, md_path=args.md)
         return result, int(result["preferred_trial"] is None)
@@ -615,6 +618,8 @@ def _evaluate(args, root, authority, identity, recipe, excluded, engine, audit):
     task = recipe["contract"]
     ex_format = recipe.get("example_format", "system")
     instruction, chat_examples = _prompt_and_examples(task, recipe["examples"], ex_format)
+    if not audit:
+        engine.prime(instruction, examples=chat_examples)
     temperature = recipe.get("temperature", 0)
     max_output = recipe.get("max_output_tokens", cpu.OUTPUT_TOKENS)
     meta = {
@@ -735,6 +740,7 @@ def display(action, result, root=None):
             cost = trial["cents_per_accepted"]
             price = f"{cost:.2f} cents/accepted" if cost is not None else "no unit cost"
             status = ", ".join(trial["excluded"]) or "within observed limits"
+            print(trials.bounds_text(result, trial))
             print(f"Trial {trial['trial']}  {trial['target']}  {price}  {status}")
         best = result["preferred_trial"]
         print(f"Development choice: trial {best}. Verify on a fresh sample." if best else "HOLD - no feasible trial")
