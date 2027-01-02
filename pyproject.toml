@@ -31,11 +31,13 @@ sign = ["cryptography>=44.0"]
 
 [project.scripts]
 carryform-diff = "carryform_diff:main"
+carryform-brain-validate = "carryform_brain_export:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
 packages = ["carryform_fonts", "carryform_terminal"]
 py-modules = [
+  "carryform_brain_export",
   "carryform_diff",
   "carryform_local",
   "carryform_tui",
