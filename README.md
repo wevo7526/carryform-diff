@@ -64,6 +64,10 @@ Start with `/tree`, `/map` and `/find`. Select files with `/add` and check exact
 
 The CLI and runtime are in [src](src), the terminal components in [carryform_terminal](src/carryform_terminal), and the test suite in [tests](tests). Run `python -m unittest -v` from the checkout.
 
+## Validate a Brain export
+
+Run `carryform-brain-validate archive.zip --sha256 <trusted-digest>` on an authorized export. The [offline validator](docs/BRAIN_EXPORT.md) checks the manifest, evidence links, graph and correction history. It prints counts and keeps the contents local.
+
 ## Project
 
 [MIT license](LICENSE) · [Changelog](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Report a bug](https://github.com/wevo7526/carryform-diff/issues/new/choose) · [Carryform](https://carryform.co/)

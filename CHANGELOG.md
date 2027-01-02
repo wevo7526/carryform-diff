@@ -4,6 +4,8 @@ All notable changes to `carryform-diff` are documented in this file.
 
 ## [0.2.0.dev0] - Unreleased
 
+- Added `carryform-brain-validate`, a standalone checker for the [open Brain export format](docs/BRAIN_EXPORT.md).
+
 ### Added
 - **Hardware offload & quantized KV cache:** `--device auto|cpu|metal|cuda`, `--gpu-layers`, `--kv-type q8|f16|q4` (50% lower KV cache memory with `q8` + flash attention), and configurable `--max-output-tokens`.
 - **Prefix KV cache reuse & cached GBNF compilation:** Reuses llama.cpp's KV prefix cache across repeated system prompts and demonstrations, cutting warm case generation latency by 3.4x to 4.7x on CPU while preserving exact deterministic output.
